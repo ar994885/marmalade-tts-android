@@ -21,9 +21,11 @@ env:
     app/src/main/java/app/marmalade/tts/ui/screen/SettingsViewModel.kt
     app/src/main/java/app/marmalade/tts/ui/screen/AdvancedSettingsScreen.kt
   NEW_FILES: >-
+    app/src/main/java/app/marmalade/tts/preprocessing/UserPronunciations.kt
+    app/src/main/java/app/marmalade/tts/preprocessing/PronunciationFile.kt
     app/src/test/java/app/marmalade/tts/data/KokoroBlendVoicesTest.kt
     app/src/test/java/app/marmalade/tts/preprocessing/UserPronunciationsTest.kt
-    app/src/main/java/app/marmalade/tts/preprocessing/UserPronunciations.kt
+    app/src/test/java/app/marmalade/tts/preprocessing/PronunciationFileTest.kt
 
 jobs:
   apply:
