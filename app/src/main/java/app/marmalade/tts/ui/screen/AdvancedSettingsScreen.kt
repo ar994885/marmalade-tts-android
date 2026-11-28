@@ -48,6 +48,14 @@ import app.marmalade.tts.install.EngineCatalog
 import app.marmalade.tts.preprocessing.UserPronunciations
 import app.marmalade.tts.ui.MarmaladeFilterChip
 import app.marmalade.tts.ui.theme.depth
+import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.platform.LocalContext
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 // -----------------------------------------------------------------------------
 // Advanced settings — a leaf detail screen off Settings (nav bar hidden).
@@ -112,6 +120,7 @@ fun AdvancedSettingsScreen(
                 entries = pronunciations,
                 onAdd = viewModel::addPronunciation,
                 onRemove = viewModel::removePronunciation,
+                onImport = viewModel::importPronunciations,
             )
 
             // Nothing for it to reveal in the Play build — see
@@ -297,6 +306,7 @@ private fun PronunciationsSection(
     entries: List<UserPronunciations.Entry>,
     onAdd: (String, String) -> Unit,
     onRemove: (String) -> Unit,
+    onImport: suspend (String) -> Int,
 ) {
     SectionHeader("Pronunciations")
 
@@ -334,16 +344,54 @@ private fun PronunciationsSection(
         )
     }
 
-    TextButton(
-        onClick = {
-            onAdd(word, sayAs)
-            word = ""
-            sayAs = ""
-        },
-        enabled = word.isNotBlank(),
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    // JSON (either shape) or a plain `word => replacement` list — see
+    // PronunciationFile. OpenDocument so any provider works, and the file is
+    // only ever read.
+    val picker = rememberLauncherForActivityResult(
+        ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val text = withContext(Dispatchers.IO) {
+                    runCatching {
+                        context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                    }.getOrNull()
+                }
+                val imported = if (text == null) -1 else onImport(text)
+                Toast.makeText(
+                    context,
+                    when {
+                        imported < 0 -> "Could not read that file"
+                        imported == 0 -> "No entries found in that file"
+                        else -> "Imported $imported"
+                    },
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+        }
+    }
+
+    Row(
         modifier = Modifier.padding(horizontal = 16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        Text("Add")
+        TextButton(
+            onClick = {
+                onAdd(word, sayAs)
+                word = ""
+                sayAs = ""
+            },
+            enabled = word.isNotBlank(),
+        ) {
+            Text("Add")
+        }
+        TextButton(
+            onClick = { picker.launch(arrayOf("application/json", "text/plain")) },
+        ) {
+            Text("Import from file")
+        }
     }
 
     if (entries.isEmpty()) {

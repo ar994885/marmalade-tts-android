@@ -87,6 +87,20 @@ object UserPronunciations {
     fun apply(text: String): String = apply(text, entries)
 
     /**
+     * Merge [imported] into [existing]: an imported entry replaces the existing
+     * one for the same word (case-insensitive), everything else is kept. Returns
+     * the merged list, existing order first so the list doesn't jump around
+     * after an import.
+     */
+    fun merge(existing: List<Entry>, imported: List<Entry>): List<Entry> {
+        if (imported.isEmpty()) return existing
+        val byWord = LinkedHashMap<String, Entry>()
+        for (entry in existing) byWord[entry.word.lowercase()] = entry
+        for (entry in imported) byWord[entry.word.lowercase()] = entry
+        return byWord.values.toList()
+    }
+
+    /**
      * Whole-word, case-insensitive. Letters and digits both count as word
      * characters, so `4` in "Chapter 4" is not clipped out of "Chapter 40".
      */

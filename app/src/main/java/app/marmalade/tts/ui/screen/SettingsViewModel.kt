@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import app.marmalade.tts.BuildConfig
 import app.marmalade.tts.audio.SpeechPlayer
 import app.marmalade.tts.data.SettingsRepository
+import app.marmalade.tts.preprocessing.PronunciationFile
 import app.marmalade.tts.preprocessing.UserPronunciations
 import app.marmalade.tts.service.KeepaliveCoordinator
 import app.marmalade.tts.service.KeepaliveMode
@@ -135,6 +136,19 @@ class SettingsViewModel @Inject constructor(
                 .filterNot { it.word.equals(clean, ignoreCase = true) }
             settings.setPronunciations(current + UserPronunciations.Entry(clean, replacement.trim()))
         }
+    }
+
+    /**
+     * Import entries from a picked file's text (JSON or `word => replacement`
+     * lines). Imported entries replace same-word existing ones. Returns how many
+     * entries the file contributed, so the caller can say so.
+     */
+    suspend fun importPronunciations(text: String): Int {
+        val imported = PronunciationFile.parse(text)
+        if (imported.isEmpty()) return 0
+        val current = settings.pronunciations.first()
+        settings.setPronunciations(UserPronunciations.merge(current, imported))
+        return imported.size
     }
 
     /** Drop the entry for [word]. */
