@@ -1,12 +1,21 @@
 name: Apply blend patch
 
-# One-time: applies marmalade-blend-voices.patch (uploaded to the repo root)
-# and commits the result. Delete this workflow and the .patch afterwards.
+# Applies marmalade-blend-voices.patch on top of UPSTREAM main, discarding any
+# earlier copy of the patch in this fork. Idempotent: run it again after a
+# patch update and it starts from the same clean base.
 on:
   workflow_dispatch:
 
 permissions:
   contents: write
+
+env:
+  UPSTREAM: https://github.com/maxwhipw/marmalade-tts-android.git
+  PATCHED_FILES: >-
+    app/src/main/java/app/marmalade/tts/data/KokoroDirectVoiceCatalog.kt
+    app/src/main/java/app/marmalade/tts/engine/kokoro/KokoroDirectEngine.kt
+    app/src/main/java/app/marmalade/tts/MarmaladeTtsApplication.kt
+  NEW_TEST: app/src/test/java/app/marmalade/tts/data/KokoroBlendVoicesTest.kt
 
 jobs:
   apply:
@@ -16,7 +25,14 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Check the patch still applies
+      - name: Start from upstream's copy of the files this patch touches
+        run: |
+          git remote add upstream "$UPSTREAM"
+          git fetch --depth 1 upstream main
+          git checkout upstream/main -- $PATCHED_FILES
+          rm -f "$NEW_TEST"
+
+      - name: Check the patch applies
         run: git apply --check --verbose marmalade-blend-voices.patch
 
       - name: Apply it
