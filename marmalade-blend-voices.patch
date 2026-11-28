@@ -1,13 +1,31 @@
+diff --git a/app/src/main/java/app/marmalade/tts/MarmaladeTtsApplication.kt b/app/src/main/java/app/marmalade/tts/MarmaladeTtsApplication.kt
+index fdc4edf..7f1c13c 100644
+--- a/app/src/main/java/app/marmalade/tts/MarmaladeTtsApplication.kt
++++ b/app/src/main/java/app/marmalade/tts/MarmaladeTtsApplication.kt
+@@ -178,6 +178,7 @@ class MarmaladeTtsApplication : Application() {
+                 // flipping from "en-US" to "ja-JP" in the multi-lang
+                 // expansion) without ever wiping the table.
+                 dao.upsertAll(KokoroDirectVoiceCatalog.voices)
++                dao.upsertAll(KokoroDirectVoiceCatalog.blendVoices)
+                 dao.upsertAll(KokoroGermanVoiceCatalog.voices)
+                 dao.upsertAll(KittenDirectVoiceCatalog.voices)
+                 dao.upsertAll(PocketVoiceCatalog.voices)
+@@ -434,6 +435,6 @@ class MarmaladeTtsApplication : Application() {
+          *    and system-TTS clients keep working; an installed pack's row is
+          *    this same catalog row, so it is renamed too.
+          */
+-        const val CATALOG_VERSION: Int = 42
++        const val CATALOG_VERSION: Int = 43
+     }
+ }
 diff --git a/app/src/main/java/app/marmalade/tts/data/KokoroDirectVoiceCatalog.kt b/app/src/main/java/app/marmalade/tts/data/KokoroDirectVoiceCatalog.kt
-index e237f4b..dca1dca 100644
+index e237f4b..9aa5dde 100644
 --- a/app/src/main/java/app/marmalade/tts/data/KokoroDirectVoiceCatalog.kt
 +++ b/app/src/main/java/app/marmalade/tts/data/KokoroDirectVoiceCatalog.kt
-@@ -113,8 +113,48 @@ object KokoroDirectVoiceCatalog {
+@@ -113,6 +113,51 @@ object KokoroDirectVoiceCatalog {
          seed("zm_yunyang"),
      ).mapIndexed { i, v -> v.copy(sortOrder = i) }
  
--    /** The voices the app offers: every speaker but [retiredVoices]. */
--    val voices: List<VoiceMeta> = speakerVoices.filter { it.id !in retiredVoices }
 +    /**
 +     * Blended voices: weights over existing speaker keys, normalised when used.
 +     * `af_mynicole` is Kokoro's own `0.3 * af_nicole + 0.7 * af_bella`, the same
@@ -32,8 +50,13 @@ index e237f4b..dca1dca 100644
 +    fun blendParts(voiceKey: String): List<Pair<String, Float>>? =
 +        blends[voiceKey]?.map { (key, weight) -> key to weight }
 +
-+    /** Blend entries for the picker, after the real speakers in [voices]. */
-+    private val blendVoices: List<VoiceMeta> = blends.map { (key, parts) ->
++    /**
++     * Blend entries for the picker. Deliberately NOT part of [voices]: that
++     * list is the speaker table, and the app's contracts (and tests) depend on
++     * "every offered voice has a `voices.bin` row whose index is its sortOrder".
++     * The seeder upserts both lists.
++     */
++    val blendVoices: List<VoiceMeta> = blends.map { (key, parts) ->
 +        val first = parts.keys.first()
 +        val mix = parts.values.joinToString("/") { "${(it * 100).toInt()}" }
 +        VoiceMeta(
@@ -48,11 +71,9 @@ index e237f4b..dca1dca 100644
 +        )
 +    }
 +
-+    /** The voices the app offers: every speaker but [retiredVoices], then the blends. */
-+    val voices: List<VoiceMeta> = speakerVoices.filter { it.id !in retiredVoices } + blendVoices
+     /** The voices the app offers: every speaker but [retiredVoices]. */
+     val voices: List<VoiceMeta> = speakerVoices.filter { it.id !in retiredVoices }
  
-     /**
-      * Map a raw voice key (the `af_bella` part of the voice id — NOT the
 diff --git a/app/src/main/java/app/marmalade/tts/engine/kokoro/KokoroDirectEngine.kt b/app/src/main/java/app/marmalade/tts/engine/kokoro/KokoroDirectEngine.kt
 index d3f2dd1..c76d496 100644
 --- a/app/src/main/java/app/marmalade/tts/engine/kokoro/KokoroDirectEngine.kt
@@ -195,10 +216,10 @@ index d3f2dd1..c76d496 100644
          internal fun hasStreamingLayout(dir: File, voiceKeys: List<String> = CATALOG_VOICE_KEYS): Boolean =
 diff --git a/app/src/test/java/app/marmalade/tts/data/KokoroBlendVoicesTest.kt b/app/src/test/java/app/marmalade/tts/data/KokoroBlendVoicesTest.kt
 new file mode 100644
-index 0000000..680ca30
+index 0000000..38a19e4
 --- /dev/null
 +++ b/app/src/test/java/app/marmalade/tts/data/KokoroBlendVoicesTest.kt
-@@ -0,0 +1,74 @@
+@@ -0,0 +1,88 @@
 +package app.marmalade.tts.data
 +
 +import app.marmalade.tts.engine.kokoro.KokoroDirectEngine
@@ -218,10 +239,24 @@ index 0000000..680ca30
 +class KokoroBlendVoicesTest {
 +
 +    @Test
-+    fun `every blend is offered by the catalog`() {
-+        val offered = KokoroDirectVoiceCatalog.voices.map { it.id.substringAfter(':') }.toSet()
++    fun `every blend is offered by the picker list`() {
++        val seeded = KokoroDirectVoiceCatalog.blendVoices.map { it.id.substringAfter(':') }.toSet()
 +        for (key in KokoroDirectVoiceCatalog.blends.keys) {
-+            assertTrue("$key is missing from the voice list", key in offered)
++            assertTrue("$key is missing from blendVoices", key in seeded)
++        }
++    }
++
++    /**
++     * [KokoroDirectVoiceCatalog.voices] is the speaker table: every entry has a
++     * `voices.bin` row whose index is its sortOrder. Blends must not leak into
++     * it, or that invariant (and the ordering test that guards it) breaks.
++     */
++    @Test
++    fun `blends stay out of the speaker list`() {
++        for (voice in KokoroDirectVoiceCatalog.voices) {
++            val key = voice.id.substringAfter(':')
++            assertTrue("$key is a blend and must not be in voices", !KokoroDirectVoiceCatalog.isBlend(key))
++            assertEquals(voice.sortOrder, KokoroDirectVoiceCatalog.speakerIdFor(key))
 +        }
 +    }
 +
