@@ -17,10 +17,24 @@ import org.junit.Test
 class KokoroBlendVoicesTest {
 
     @Test
-    fun `every blend is offered by the catalog`() {
-        val offered = KokoroDirectVoiceCatalog.voices.map { it.id.substringAfter(':') }.toSet()
+    fun `every blend is offered by the picker list`() {
+        val seeded = KokoroDirectVoiceCatalog.blendVoices.map { it.id.substringAfter(':') }.toSet()
         for (key in KokoroDirectVoiceCatalog.blends.keys) {
-            assertTrue("$key is missing from the voice list", key in offered)
+            assertTrue("$key is missing from blendVoices", key in seeded)
+        }
+    }
+
+    /**
+     * [KokoroDirectVoiceCatalog.voices] is the speaker table: every entry has a
+     * `voices.bin` row whose index is its sortOrder. Blends must not leak into
+     * it, or that invariant (and the ordering test that guards it) breaks.
+     */
+    @Test
+    fun `blends stay out of the speaker list`() {
+        for (voice in KokoroDirectVoiceCatalog.voices) {
+            val key = voice.id.substringAfter(':')
+            assertTrue("$key is a blend and must not be in voices", !KokoroDirectVoiceCatalog.isBlend(key))
+            assertEquals(voice.sortOrder, KokoroDirectVoiceCatalog.speakerIdFor(key))
         }
     }
 

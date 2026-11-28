@@ -137,8 +137,13 @@ object KokoroDirectVoiceCatalog {
     fun blendParts(voiceKey: String): List<Pair<String, Float>>? =
         blends[voiceKey]?.map { (key, weight) -> key to weight }
 
-    /** Blend entries for the picker, after the real speakers in [voices]. */
-    private val blendVoices: List<VoiceMeta> = blends.map { (key, parts) ->
+    /**
+     * Blend entries for the picker. Deliberately NOT part of [voices]: that
+     * list is the speaker table, and the app's contracts (and tests) depend on
+     * "every offered voice has a `voices.bin` row whose index is its sortOrder".
+     * The seeder upserts both lists.
+     */
+    val blendVoices: List<VoiceMeta> = blends.map { (key, parts) ->
         val first = parts.keys.first()
         val mix = parts.values.joinToString("/") { "${(it * 100).toInt()}" }
         VoiceMeta(
@@ -153,8 +158,8 @@ object KokoroDirectVoiceCatalog {
         )
     }
 
-    /** The voices the app offers: every speaker but [retiredVoices], then the blends. */
-    val voices: List<VoiceMeta> = speakerVoices.filter { it.id !in retiredVoices } + blendVoices
+    /** The voices the app offers: every speaker but [retiredVoices]. */
+    val voices: List<VoiceMeta> = speakerVoices.filter { it.id !in retiredVoices }
 
     /**
      * Map a raw voice key (the `af_bella` part of the voice id — NOT the

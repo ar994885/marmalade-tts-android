@@ -178,6 +178,7 @@ class MarmaladeTtsApplication : Application() {
                 // flipping from "en-US" to "ja-JP" in the multi-lang
                 // expansion) without ever wiping the table.
                 dao.upsertAll(KokoroDirectVoiceCatalog.voices)
+                dao.upsertAll(KokoroDirectVoiceCatalog.blendVoices)
                 dao.upsertAll(KokoroGermanVoiceCatalog.voices)
                 dao.upsertAll(KittenDirectVoiceCatalog.voices)
                 dao.upsertAll(PocketVoiceCatalog.voices)
@@ -434,6 +435,6 @@ class MarmaladeTtsApplication : Application() {
          *    and system-TTS clients keep working; an installed pack's row is
          *    this same catalog row, so it is renamed too.
          */
-        const val CATALOG_VERSION: Int = 42
+        const val CATALOG_VERSION: Int = 43
     }
 }
