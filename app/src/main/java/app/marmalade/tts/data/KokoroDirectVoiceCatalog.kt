@@ -118,10 +118,6 @@ object KokoroDirectVoiceCatalog {
      * `af_mynicole` is Kokoro's own `0.3 * af_nicole + 0.7 * af_bella`, the same
      * arithmetic the desktop tooling allows with `.pt` files — applied here to
      * the `voices.bin` style rows instead of to tensors on disk.
-     *
-     * A blend is not a speaker: [speakerIdFor] returns -1 for it, the engine
-     * mixes its parents' rows ([KokoroDirectEngine.fillBlendStyleScratch]) and
-     * mixes their generator statistics the same way.
      */
     val blends: Map<String, Map<String, Float>> = mapOf(
         "af_mynicole" to mapOf("af_nicole" to 0.3f, "af_bella" to 0.7f),
@@ -129,8 +125,8 @@ object KokoroDirectVoiceCatalog {
         "af_nicole_medium" to mapOf("af_nicole" to 0.5f, "af_bella" to 0.5f),
         "bf_ember" to mapOf("bf_emma" to 0.5f, "bf_alice" to 0.5f),
         // Diagnostic: one parent at full weight, so it must sound exactly like
-        // `af_bella`. If it does, the blend path works and a bad mix is the
-        // problem; if it is static too, the path itself is wrong.
+        // `af_bella`. If it does, the blend path works; if it is static too, the
+        // path itself is wrong and mixing at runtime is not the way.
         "af_bellaclone" to mapOf("af_bella" to 1.0f),
     )
 
@@ -144,19 +140,20 @@ object KokoroDirectVoiceCatalog {
     /**
      * The parent a blend borrows its generator statistics from: the heaviest one.
      *
-     * Those tables are *fitted coefficients*, not averages — `var` is a linear
-     * model over pause fraction and length, and `a = scale / √(var + eps)`. Mixing
-     * two voices' coefficients can cancel `var` towards zero, which blows the gain
-     * up and renders full-scale static, so a blend takes one parent's table whole.
+     * Those tables are fitted coefficients, not averages — `var` is a linear model
+     * over pause fraction and length and the gain is `scale / sqrt(var + eps)`.
+     * Mixing two voices' coefficients can cancel `var` towards zero, which blows
+     * the gain up and renders full-scale static, so a blend takes one parent's
+     * table whole.
      */
     fun blendStatsParent(voiceKey: String): String? =
         blends[voiceKey]?.maxByOrNull { it.value }?.key
 
     /**
-     * Blend entries for the picker. Deliberately NOT part of [voices]: that
-     * list is the speaker table, and the app's contracts (and tests) depend on
-     * "every offered voice has a `voices.bin` row whose index is its sortOrder".
-     * The seeder upserts both lists.
+     * Blend entries for the picker. Deliberately NOT part of [voices]: that list
+     * is the speaker table, and the app's contracts depend on "every offered
+     * voice has a `voices.bin` row whose index is its sortOrder". The seeder
+     * upserts both lists.
      */
     val blendVoices: List<VoiceMeta> = blends.map { (key, parts) ->
         val first = parts.keys.first()

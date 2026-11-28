@@ -1413,7 +1413,7 @@ open class KokoroDirectEngine @Inject constructor(
      */
     private fun genStatsModel(voiceKey: String): FloatArray {
         // A blend speaks with its dominant parent's statistics: those tables are
-        // fitted coefficients (see KokoroGenStats.normTable), and averaging them
+        // fitted coefficients (see KokoroGenStats.normTable) and averaging them
         // cancels the variance towards zero — an exploding gain, i.e. static.
         val statsKey = KokoroDirectVoiceCatalog.blendStatsParent(voiceKey) ?: voiceKey
         if (statsKey != voiceKey) {
@@ -1776,9 +1776,9 @@ open class KokoroDirectEngine @Inject constructor(
      * its parents' rows at the same phoneme position, in the same
      * `[speaker, MAX_TOKEN_LEN, STYLE_DIM]` layout [fillStyleScratch] reads.
      *
-     * A blend has no row of its own in `voices.bin`, and the file's size is
-     * checked against the model's speaker count, so the mix is computed here
-     * rather than stored. Falls back to speaker 0 if no parent resolves.
+     * The mix is computed per chunk because `voices.bin` cannot grow (the engine
+     * checks its size against the model's speaker count). The result is written
+     * with the same single relative bulk put [fillStyleScratch] uses.
      */
     private fun fillBlendStyleScratch(parts: List<Pair<String, Float>>, len: Int, scratch: FloatBuffer) {
         val view = voicesFloatView
@@ -1788,9 +1788,6 @@ open class KokoroDirectEngine @Inject constructor(
         }
         val total = parts.sumOf { it.second.toDouble() }.toFloat().takeIf { it > 0f } ?: 1f
         val clampedLen = len.coerceIn(0, MAX_TOKEN_LEN - 1)
-
-        // Accumulate into a plain array, then hand it to the buffer the same way
-        // [fillStyleScratch] does — one relative bulk put, no absolute indexing.
         val mixed = FloatArray(STYLE_DIM)
         val row = FloatArray(STYLE_DIM)
         var used = 0
@@ -1830,96 +1827,6 @@ open class KokoroDirectEngine @Inject constructor(
         }
         scratch.clear()
         scratch.put(mixed)
-        scratch.rewind()
-    }
-
-    private fun fillStyleScratch(speakerId: Int, len: Int, scratch: FloatBuffer) {
-        scratch.clear()
-        val view = voicesFloatView
-        if (view == null) {
-            // No voices mapped — emit zeros (caller already logged earlier).
-            for (i in 0 until STYLE_DIM) scratch.put(0f)
-            scratch.rewind()
-            return
-        }
-        val clampedLen = len.coerceIn(0, MAX_TOKEN_LEN - 1)
-        val start = speakerId * MAX_TOKEN_LEN * STYLE_DIM + clampedLen * STYLE_DIM
-        if (start + STYLE_DIM > view.limit()) {
-            Log.w(TAG, "style lookup out of range (sid=$speakerId len=$clampedLen view=${view.limit()}) — using zeros")
-            for (i in 0 until STYLE_DIM) scratch.put(0f)
-            scratch.rewind()
-            return
-        }
-        // Independent cursor over the mapped buffer; no data copy.
-        val src = view.duplicate()
-        src.position(start)
-        src.limit(start + STYLE_DIM)
-        scratch.put(src)
-        scratch.rewind()
-    }
-
-    /**
-     * Fill [scratch] with the style row of a blended voice: the weighted mean of
-     * its parents' rows at the same phoneme position, in the same
-     * `[speaker, MAX_TOKEN_LEN, STYLE_DIM]` layout [fillStyleScratch] reads.
-     *
-     * A blend has no row of its own in `voices.bin`, and the file's size is
-     * checked against the model's speaker count, so the mix is computed here
-     * rather than stored. Falls back to speaker 0 if no parent resolves.
-     */
-    private fun fillBlendStyleScratch(parts: List<Pair<String, Float>>, len: Int, scratch: FloatBuffer) {
-        scratch.clear()
-        val view = voicesFloatView
-        if (view == null) {
-            for (i in 0 until STYLE_DIM) scratch.put(0f)
-            scratch.rewind()
-            return
-        }
-        val total = parts.sumOf { it.second.toDouble() }.toFloat().takeIf { it > 0f } ?: 1f
-        val clampedLen = len.coerceIn(0, MAX_TOKEN_LEN - 1)
-        val row = FloatArray(STYLE_DIM)
-        var mixed = false
-        for ((parentKey, weight) in parts) {
-            val parentId = speakerIdFor(parentKey)
-            if (parentId < 0) {
-                Log.w(TAG, "blend parent '$parentKey' is not a speaker — skipping")
-                continue
-            }
-            val start = parentId * MAX_TOKEN_LEN * STYLE_DIM + clampedLen * STYLE_DIM
-            if (start + STYLE_DIM > view.limit()) continue
-            val src = view.duplicate().apply {
-                position(start)
-                limit(start + STYLE_DIM)
-            }
-            src.get(row)
-            val scale = weight / total
-            for (i in 0 until STYLE_DIM) scratch.put(i, scratch.get(i) + row[i] * scale)
-            mixed = true
-        }
-        if (!mixed) {
-            Log.w(TAG, "blend had no usable parent — falling back to speaker 0")
-            fillStyleScratch(0, len, scratch)
-            return
-        }
-
-        // A zero, NaN or exploding row is what "only static" sounds like: the
-        // generator gets a style vector it cannot use. Never ship that — fall
-        // back to the heaviest parent, which is a real voice, and say so.
-        var energy = 0.0f
-        var worst = 0.0f
-        for (i in 0 until STYLE_DIM) {
-            val v = scratch.get(i)
-            energy += kotlin.math.abs(v)
-            worst = maxOf(worst, kotlin.math.abs(v))
-        }
-        val sane = energy.isFinite() && energy > 1e-4f && worst < 1e4f
-        Log.i(TAG, "blend style row at len=$len: energy=$energy max=$worst sane=$sane")
-        if (!sane) {
-            val parent = parts.maxByOrNull { it.second }?.first
-            Log.w(TAG, "blend style row unusable (energy=$energy max=$worst) — using '$parent' row")
-            fillStyleScratch(speakerIdFor(parent ?: "").coerceAtLeast(0), len, scratch)
-            return
-        }
         scratch.rewind()
     }
 
