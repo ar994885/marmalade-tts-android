@@ -40,6 +40,7 @@ import app.marmalade.tts.lang.VoiceForLanguage
 import app.marmalade.tts.preprocessing.EmojiProsody
 import app.marmalade.tts.preprocessing.Emotion
 import app.marmalade.tts.preprocessing.Preprocessor
+import app.marmalade.tts.preprocessing.UserPronunciations
 import dagger.hilt.android.AndroidEntryPoint
 import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
@@ -385,6 +386,13 @@ class MarmaladeTtsService : TextToSpeechService() {
                         rulesCache[engineName] = rules
                     }
                 }
+            }
+        }
+        // User pronunciations live in a volatile holder: the preprocessing path
+        // runs on the synthesis worker and cannot suspend to read DataStore.
+        serviceScope.launch {
+            settings.pronunciations.collect { list ->
+                UserPronunciations.entries = list
             }
         }
         // Model warm-up. Only Persistent keepalive warms everything (shared

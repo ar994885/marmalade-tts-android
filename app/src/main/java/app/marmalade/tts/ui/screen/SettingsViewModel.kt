@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import app.marmalade.tts.BuildConfig
 import app.marmalade.tts.audio.SpeechPlayer
 import app.marmalade.tts.data.SettingsRepository
+import app.marmalade.tts.preprocessing.UserPronunciations
 import app.marmalade.tts.service.KeepaliveCoordinator
 import app.marmalade.tts.service.KeepaliveMode
 import app.marmalade.tts.ui.theme.ThemePreset
@@ -13,6 +14,7 @@ import javax.inject.Inject
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -113,6 +115,36 @@ class SettingsViewModel @Inject constructor(
      * Whether the legacy sherpa engines are shown in the engine lists.
      * Defaults to [BuildConfig.DEBUG] until the first DataStore emission.
      */
+    /** User pronunciations, for the editor in Advanced settings. */
+    val pronunciations: StateFlow<List<UserPronunciations.Entry>> = settings.pronunciations
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
+            initialValue = emptyList(),
+        )
+
+    /**
+     * Add or replace the entry for [word]. An empty [replacement] is kept as-is:
+     * it means "drop this word from speech".
+     */
+    fun addPronunciation(word: String, replacement: String) {
+        val clean = word.trim()
+        if (clean.isEmpty()) return
+        viewModelScope.launch {
+            val current = settings.pronunciations.first()
+                .filterNot { it.word.equals(clean, ignoreCase = true) }
+            settings.setPronunciations(current + UserPronunciations.Entry(clean, replacement.trim()))
+        }
+    }
+
+    /** Drop the entry for [word]. */
+    fun removePronunciation(word: String) {
+        viewModelScope.launch {
+            val current = settings.pronunciations.first()
+            settings.setPronunciations(current.filterNot { it.word.equals(word, ignoreCase = true) })
+        }
+    }
+
     val showDeveloperEngines: StateFlow<Boolean> = settings.showDeveloperEngines
         .stateIn(
             scope = viewModelScope,

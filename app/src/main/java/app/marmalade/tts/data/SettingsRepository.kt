@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import app.marmalade.tts.BuildConfig
 import app.marmalade.tts.install.EngineCatalog
+import app.marmalade.tts.preprocessing.UserPronunciations
 import app.marmalade.tts.perf.KittenRtfMeasurement
 import app.marmalade.tts.perf.RollingRtf
 import app.marmalade.tts.preprocessing.EngineProfiles
@@ -405,6 +406,17 @@ open class SettingsRepository internal constructor(
     }
 
     /**
+     * User pronunciations: "say this word like that". One entry per line in
+     * DataStore (`word => replacement`); an empty replacement removes the word
+     * from speech. Applied by
+     * [app.marmalade.tts.preprocessing.UserPronunciations] on the preprocessing
+     * path, so it covers system-TTS clients and the in-app reader alike.
+     */
+    open val pronunciations: Flow<List<UserPronunciations.Entry>> = dataStore.data.map { prefs ->
+        UserPronunciations.parse(prefs[KEY_PRONUNCIATIONS] ?: "")
+    }
+
+    /**
      * Per-provider API keys for the Cloud API engine, keyed by
      * [app.marmalade.tts.data.cloud.CloudProvider.id]. Empty map = engine
      * unconfigured, which the app treats as "not installed"
@@ -728,6 +740,13 @@ open class SettingsRepository internal constructor(
     }
 
     /** Persist the show-developer-engines toggle. */
+    /** Replace the whole pronunciation list. */
+    open suspend fun setPronunciations(entries: List<UserPronunciations.Entry>) {
+        dataStore.edit { prefs ->
+            prefs[KEY_PRONUNCIATIONS] = UserPronunciations.format(entries)
+        }
+    }
+
     open suspend fun setShowDeveloperEngines(value: Boolean) {
         dataStore.edit { prefs ->
             prefs[KEY_SHOW_DEVELOPER_ENGINES] = value
@@ -787,6 +806,7 @@ open class SettingsRepository internal constructor(
         // Show the legacy sherpa engines in the engine lists. Absent ⇒
         // BuildConfig.DEBUG (shown in debug, hidden in release). v0.3.0-alpha.10.Z.
         private val KEY_SHOW_DEVELOPER_ENGINES = booleanPreferencesKey("show_developer_engines")
+        private val KEY_PRONUNCIATIONS = stringPreferencesKey("pronunciations")
 
         // Cloud API engine keys, one pref per provider:
         // "cloud_api_key_<providerId>". No provider keyed => unconfigured.

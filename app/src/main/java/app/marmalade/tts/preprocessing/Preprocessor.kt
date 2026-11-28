@@ -72,6 +72,9 @@ class Preprocessor @Inject constructor(
                 out = rule.transform(out)
             }
         }
+        // User pronunciations run last, so a rule that rewrites a word still gets
+        // the user's say in how it sounds.
+        out = UserPronunciations.apply(out)
         // Final whitespace collapse, newline-preserving (see the module
         // comment for why this diverges from the CLI's flat collapse).
         return collapseWhitespacePreservingNewlines(out)
