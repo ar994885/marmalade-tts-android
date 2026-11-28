@@ -1814,6 +1814,25 @@ open class KokoroDirectEngine @Inject constructor(
             fillStyleScratch(0, len, scratch)
             return
         }
+
+        // A zero, NaN or exploding row is what "only static" sounds like: the
+        // generator gets a style vector it cannot use. Never ship that — fall
+        // back to the heaviest parent, which is a real voice, and say so.
+        var energy = 0.0f
+        var worst = 0.0f
+        for (i in 0 until STYLE_DIM) {
+            val v = scratch.get(i)
+            energy += kotlin.math.abs(v)
+            worst = maxOf(worst, kotlin.math.abs(v))
+        }
+        val sane = energy.isFinite() && energy > 1e-4f && worst < 1e4f
+        Log.i(TAG, "blend style row at len=$len: energy=$energy max=$worst sane=$sane")
+        if (!sane) {
+            val parent = parts.maxByOrNull { it.second }?.first
+            Log.w(TAG, "blend style row unusable (energy=$energy max=$worst) — using '$parent' row")
+            fillStyleScratch(speakerIdFor(parent ?: "").coerceAtLeast(0), len, scratch)
+            return
+        }
         scratch.rewind()
     }
 
