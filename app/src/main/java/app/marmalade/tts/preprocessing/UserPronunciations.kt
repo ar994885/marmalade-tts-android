@@ -21,6 +21,7 @@ object UserPronunciations {
     data class Entry(val word: String, val replacement: String)
 
     private const val SEPARATOR = " => "
+    private const val ARROW = "=>"
 
     /**
      * The current entries. Written by the settings collector in
@@ -31,20 +32,40 @@ object UserPronunciations {
     @Volatile
     var entries: List<Entry> = emptyList()
 
-    /** Parse the stored form; malformed lines are skipped rather than thrown. */
+    /**
+     * Parse the stored form; malformed lines are skipped rather than thrown.
+     *
+     * Accepts both `word => replacement` and the trailing-space-less
+     * `word =>` that [format] writes for an empty replacement (and that a user
+     * may type by hand) — otherwise an entry that removes a word would not
+     * survive a save/load round-trip.
+     */
     fun parse(raw: String): List<Entry> =
         raw.lineSequence()
             .mapNotNull { line ->
                 val cut = line.indexOf(SEPARATOR)
-                if (cut <= 0) return@mapNotNull null
-                val word = line.substring(0, cut).trim()
-                if (word.isEmpty()) null else Entry(word, line.substring(cut + SEPARATOR.length).trim())
+                if (cut > 0) {
+                    val word = line.substring(0, cut).trim()
+                    return@mapNotNull if (word.isEmpty()) {
+                        null
+                    } else {
+                        Entry(word, line.substring(cut + SEPARATOR.length).trim())
+                    }
+                }
+                val trimmed = line.trimEnd()
+                if (!trimmed.endsWith(ARROW)) return@mapNotNull null
+                val word = trimmed.dropLast(ARROW.length).trim()
+                if (word.isEmpty()) null else Entry(word, "")
             }
             .toList()
 
-    /** The stored form: one `word => replacement` per line. */
+    /**
+     * The stored form: one `word => replacement` per line, with no trailing
+     * space when the replacement is empty (`Chapter =>`). [parse] accepts both
+     * that and a hand-typed `Chapter => `.
+     */
     fun format(entries: List<Entry>): String =
-        entries.joinToString("\n") { "${it.word}$SEPARATOR${it.replacement}" }
+        entries.joinToString("\n") { "${it.word}$SEPARATOR${it.replacement}".trimEnd() }
 
     /**
      * Apply [entries] to [text]. Empty replacements are removed along with the

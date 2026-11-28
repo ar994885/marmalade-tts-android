@@ -68,6 +68,14 @@ class UserPronunciationsTest {
     }
 
     @Test
+    fun `parse accepts a hand-typed arrow with no trailing space`() {
+        // "Chapter =>" is what the stored form holds for an empty replacement;
+        // a user may also type it with the space still there.
+        assertEquals(listOf(Entry("Chapter", "")), UserPronunciations.parse("Chapter =>"))
+        assertEquals(listOf(Entry("Chapter", "")), UserPronunciations.parse("Chapter => "))
+    }
+
+    @Test
     fun `parse skips malformed lines`() {
         assertEquals(
             listOf(Entry("Word", "word")),
