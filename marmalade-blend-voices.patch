@@ -86,6 +86,58 @@ index e237f4b..f721a8a 100644
      /** The voices the app offers: every speaker but [retiredVoices]. */
      val voices: List<VoiceMeta> = speakerVoices.filter { it.id !in retiredVoices }
  
+diff --git a/app/src/main/java/app/marmalade/tts/data/SettingsRepository.kt b/app/src/main/java/app/marmalade/tts/data/SettingsRepository.kt
+index 8f2d560..3430e68 100644
+--- a/app/src/main/java/app/marmalade/tts/data/SettingsRepository.kt
++++ b/app/src/main/java/app/marmalade/tts/data/SettingsRepository.kt
+@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
+ import androidx.datastore.preferences.core.stringPreferencesKey
+ import app.marmalade.tts.BuildConfig
+ import app.marmalade.tts.install.EngineCatalog
++import app.marmalade.tts.preprocessing.UserPronunciations
+ import app.marmalade.tts.perf.KittenRtfMeasurement
+ import app.marmalade.tts.perf.RollingRtf
+ import app.marmalade.tts.preprocessing.EngineProfiles
+@@ -404,6 +405,17 @@ open class SettingsRepository internal constructor(
+         EngineCatalog.effectiveDeveloperMode(prefs[KEY_SHOW_DEVELOPER_ENGINES] ?: BuildConfig.DEBUG)
+     }
+ 
++    /**
++     * User pronunciations: "say this word like that". One entry per line in
++     * DataStore (`word => replacement`); an empty replacement removes the word
++     * from speech. Applied by
++     * [app.marmalade.tts.preprocessing.UserPronunciations] on the preprocessing
++     * path, so it covers system-TTS clients and the in-app reader alike.
++     */
++    open val pronunciations: Flow<List<UserPronunciations.Entry>> = dataStore.data.map { prefs ->
++        UserPronunciations.parse(prefs[KEY_PRONUNCIATIONS] ?: "")
++    }
++
+     /**
+      * Per-provider API keys for the Cloud API engine, keyed by
+      * [app.marmalade.tts.data.cloud.CloudProvider.id]. Empty map = engine
+@@ -728,6 +740,13 @@ open class SettingsRepository internal constructor(
+     }
+ 
+     /** Persist the show-developer-engines toggle. */
++    /** Replace the whole pronunciation list. */
++    open suspend fun setPronunciations(entries: List<UserPronunciations.Entry>) {
++        dataStore.edit { prefs ->
++            prefs[KEY_PRONUNCIATIONS] = UserPronunciations.format(entries)
++        }
++    }
++
+     open suspend fun setShowDeveloperEngines(value: Boolean) {
+         dataStore.edit { prefs ->
+             prefs[KEY_SHOW_DEVELOPER_ENGINES] = value
+@@ -787,6 +806,7 @@ open class SettingsRepository internal constructor(
+         // Show the legacy sherpa engines in the engine lists. Absent ⇒
+         // BuildConfig.DEBUG (shown in debug, hidden in release). v0.3.0-alpha.10.Z.
+         private val KEY_SHOW_DEVELOPER_ENGINES = booleanPreferencesKey("show_developer_engines")
++        private val KEY_PRONUNCIATIONS = stringPreferencesKey("pronunciations")
+ 
+         // Cloud API engine keys, one pref per provider:
+         // "cloud_api_key_<providerId>". No provider keyed => unconfigured.
 diff --git a/app/src/main/java/app/marmalade/tts/engine/kokoro/KokoroDirectEngine.kt b/app/src/main/java/app/marmalade/tts/engine/kokoro/KokoroDirectEngine.kt
 index d3f2dd1..c358578 100644
 --- a/app/src/main/java/app/marmalade/tts/engine/kokoro/KokoroDirectEngine.kt
@@ -208,6 +260,349 @@ index d3f2dd1..c358578 100644
  
          /** Whether [dir] holds the streaming pair and the generator statistics of every one of [voiceKeys]. */
          internal fun hasStreamingLayout(dir: File, voiceKeys: List<String> = CATALOG_VOICE_KEYS): Boolean =
+diff --git a/app/src/main/java/app/marmalade/tts/preprocessing/Preprocessor.kt b/app/src/main/java/app/marmalade/tts/preprocessing/Preprocessor.kt
+index 0a9b01a..4178358 100644
+--- a/app/src/main/java/app/marmalade/tts/preprocessing/Preprocessor.kt
++++ b/app/src/main/java/app/marmalade/tts/preprocessing/Preprocessor.kt
+@@ -72,6 +72,9 @@ class Preprocessor @Inject constructor(
+                 out = rule.transform(out)
+             }
+         }
++        // User pronunciations run last, so a rule that rewrites a word still gets
++        // the user's say in how it sounds.
++        out = UserPronunciations.apply(out)
+         // Final whitespace collapse, newline-preserving (see the module
+         // comment for why this diverges from the CLI's flat collapse).
+         return collapseWhitespacePreservingNewlines(out)
+diff --git a/app/src/main/java/app/marmalade/tts/preprocessing/UserPronunciations.kt b/app/src/main/java/app/marmalade/tts/preprocessing/UserPronunciations.kt
+new file mode 100644
+index 0000000..9c38f83
+--- /dev/null
++++ b/app/src/main/java/app/marmalade/tts/preprocessing/UserPronunciations.kt
+@@ -0,0 +1,77 @@
++package app.marmalade.tts.preprocessing
++
++/**
++ * User pronunciations — "say this word like that".
++ *
++ * A respelling, not IPA: the replacement is ordinary text the engine will
++ * phonemize as usual, which is why this works for every engine (Kokoro, Piper,
++ * Pocket, the cloud voices) and needs no phoneme knowledge from the user.
++ *
++ * An **empty replacement removes the word** from speech — handy for running
++ * heads, page furniture, or a name that only ever gets in the way.
++ *
++ * Matching is case-insensitive and whole-word: `St` never touches `Stone`, and
++ * because entries are applied longest-first, `Dr Who` wins over `Dr`.
++ *
++ * Storage is one entry per line, `word => replacement`, so the value is
++ * human-readable in DataStore and survives a settings export.
++ */
++object UserPronunciations {
++
++    data class Entry(val word: String, val replacement: String)
++
++    private const val SEPARATOR = " => "
++
++    /**
++     * The current entries. Written by the settings collector in
++     * [app.marmalade.tts.service.MarmaladeTtsService] and read from the
++     * preprocessing path, which runs on the synthesis worker and cannot
++     * suspend to read DataStore.
++     */
++    @Volatile
++    var entries: List<Entry> = emptyList()
++
++    /** Parse the stored form; malformed lines are skipped rather than thrown. */
++    fun parse(raw: String): List<Entry> =
++        raw.lineSequence()
++            .mapNotNull { line ->
++                val cut = line.indexOf(SEPARATOR)
++                if (cut <= 0) return@mapNotNull null
++                val word = line.substring(0, cut).trim()
++                if (word.isEmpty()) null else Entry(word, line.substring(cut + SEPARATOR.length).trim())
++            }
++            .toList()
++
++    /** The stored form: one `word => replacement` per line. */
++    fun format(entries: List<Entry>): String =
++        entries.joinToString("\n") { "${it.word}$SEPARATOR${it.replacement}" }
++
++    /**
++     * Apply [entries] to [text]. Empty replacements are removed along with the
++     * space they leave behind; the caller's whitespace collapse finishes the job.
++     */
++    fun apply(text: String, entries: List<Entry>): String {
++        if (text.isEmpty() || entries.isEmpty()) return text
++        var out = text
++        for (entry in entries.sortedByDescending { it.word.length }) {
++            if (entry.word.isBlank()) continue
++            val replacement = entry.replacement
++            out = patternFor(entry.word).replace(out) { replacement }
++        }
++        // A removed word can leave a space before punctuation ("Chapter 1 , the").
++        return out.replace(Regex("\\s+([,.;:!?])"), "$1")
++    }
++
++    /** Convenience for the preprocessing path. */
++    fun apply(text: String): String = apply(text, entries)
++
++    /**
++     * Whole-word, case-insensitive. Letters and digits both count as word
++     * characters, so `4` in "Chapter 4" is not clipped out of "Chapter 40".
++     */
++    private fun patternFor(word: String): Regex =
++        Regex(
++            "(?<![\\p{L}\\p{N}])" + Regex.escape(word) + "(?![\\p{L}\\p{N}])",
++            RegexOption.IGNORE_CASE,
++        )
++}
+diff --git a/app/src/main/java/app/marmalade/tts/service/MarmaladeTtsService.kt b/app/src/main/java/app/marmalade/tts/service/MarmaladeTtsService.kt
+index 75d4873..254c114 100644
+--- a/app/src/main/java/app/marmalade/tts/service/MarmaladeTtsService.kt
++++ b/app/src/main/java/app/marmalade/tts/service/MarmaladeTtsService.kt
+@@ -40,6 +40,7 @@ import app.marmalade.tts.lang.VoiceForLanguage
+ import app.marmalade.tts.preprocessing.EmojiProsody
+ import app.marmalade.tts.preprocessing.Emotion
+ import app.marmalade.tts.preprocessing.Preprocessor
++import app.marmalade.tts.preprocessing.UserPronunciations
+ import dagger.hilt.android.AndroidEntryPoint
+ import java.util.concurrent.ConcurrentHashMap
+ import javax.inject.Inject
+@@ -387,6 +388,13 @@ class MarmaladeTtsService : TextToSpeechService() {
+                 }
+             }
+         }
++        // User pronunciations live in a volatile holder: the preprocessing path
++        // runs on the synthesis worker and cannot suspend to read DataStore.
++        serviceScope.launch {
++            settings.pronunciations.collect { list ->
++                UserPronunciations.entries = list
++            }
++        }
+         // Model warm-up. Only Persistent keepalive warms everything (shared
+         // with KeepaliveCoordinator via EngineWarmup); otherwise warm just
+         // the engine this device would actually route to, because a warm-all
+diff --git a/app/src/main/java/app/marmalade/tts/ui/screen/AdvancedSettingsScreen.kt b/app/src/main/java/app/marmalade/tts/ui/screen/AdvancedSettingsScreen.kt
+index 0aa7978..01aac7f 100644
+--- a/app/src/main/java/app/marmalade/tts/ui/screen/AdvancedSettingsScreen.kt
++++ b/app/src/main/java/app/marmalade/tts/ui/screen/AdvancedSettingsScreen.kt
+@@ -3,10 +3,12 @@ package app.marmalade.tts.ui.screen
+ import androidx.compose.foundation.clickable
+ import androidx.compose.foundation.layout.Arrangement
+ import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.Row
+ import androidx.compose.foundation.layout.ExperimentalLayoutApi
+ import androidx.compose.foundation.layout.FlowRow
+ import androidx.compose.foundation.layout.WindowInsets
+ import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.foundation.layout.fillMaxWidth
+ import androidx.compose.foundation.layout.padding
+ import androidx.compose.foundation.rememberScrollState
+ import androidx.compose.foundation.selection.toggleable
+@@ -14,6 +16,7 @@ import androidx.compose.foundation.verticalScroll
+ import androidx.compose.material.icons.Icons
+ import androidx.compose.material.icons.automirrored.filled.ArrowBack
+ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
++import androidx.compose.material.icons.filled.Delete
+ import androidx.compose.material3.CenterAlignedTopAppBar
+ import androidx.compose.material3.ExperimentalMaterial3Api
+ import androidx.compose.material3.HorizontalDivider
+@@ -21,12 +24,17 @@ import androidx.compose.material3.Icon
+ import androidx.compose.material3.IconButton
+ import androidx.compose.material3.ListItem
+ import androidx.compose.material3.ListItemDefaults
++import androidx.compose.material3.OutlinedTextField
+ import androidx.compose.material3.MaterialTheme
+ import androidx.compose.material3.Scaffold
+ import androidx.compose.material3.Switch
+ import androidx.compose.material3.Text
++import androidx.compose.material3.TextButton
+ import androidx.compose.runtime.Composable
+ import androidx.compose.runtime.getValue
++import androidx.compose.runtime.setValue
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.mutableStateOf
+ import androidx.compose.ui.Modifier
+ import androidx.compose.ui.res.stringResource
+ import androidx.compose.ui.semantics.Role
+@@ -60,6 +68,7 @@ fun AdvancedSettingsScreen(
+ ) {
+     val intraOpThreads by viewModel.intraOpThreads.collectAsStateWithLifecycle()
+     val showDeveloperEngines by viewModel.showDeveloperEngines.collectAsStateWithLifecycle()
++    val pronunciations by viewModel.pronunciations.collectAsStateWithLifecycle()
+ 
+     Scaffold(
+         // Nested-Scaffold inset handoff — see SpeakScreen for the full note.
+@@ -96,6 +105,14 @@ fun AdvancedSettingsScreen(
+                 onThreadsSelected = viewModel::setIntraOpThreads,
+             )
+ 
++            HorizontalDivider(color = MaterialTheme.depth.line)
++
++            PronunciationsSection(
++                entries = pronunciations,
++                onAdd = viewModel::addPronunciation,
++                onRemove = viewModel::removePronunciation,
++            )
++
+             // Nothing for it to reveal in the Play build — see
+             // EngineCatalog.developerModeRevealsAnything.
+             if (EngineCatalog.developerModeRevealsAnything()) {
+@@ -261,3 +278,96 @@ private fun SectionHeader(label: String) {
+             ),
+     )
+ }
++
++/**
++ * Pronunciations — "say this word like that".
++ *
++ * A respelling, not IPA: the replacement is ordinary text the engine phonemizes
++ * as usual, so it works on every engine and needs no phoneme knowledge. An empty
++ * "Say as" removes the word from speech, which is how running heads and page
++ * furniture get dropped from a read-aloud book.
++ *
++ * Matching is whole-word and case-insensitive; the list is applied longest-first,
++ * so "Dr Who" beats "Dr". See
++ * [app.marmalade.tts.preprocessing.UserPronunciations].
++ */
++@Composable
++private fun PronunciationsSection(
++    entries: List<UserPronunciations.Entry>,
++    onAdd: (String, String) -> Unit,
++    onRemove: (String) -> Unit,
++) {
++    SectionHeader("Pronunciations")
++
++    Text(
++        text = "Type a word, then how it should sound — " +
++            "\"Hermione\" → \"Her-my-oh-nee\". Leave the second box empty to drop " +
++            "the word from speech.",
++        style = MaterialTheme.typography.bodySmall,
++        color = MaterialTheme.colorScheme.onSurfaceVariant,
++        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
++    )
++
++    var word by remember { mutableStateOf("") }
++    var sayAs by remember { mutableStateOf("") }
++
++    Row(
++        modifier = Modifier
++            .fillMaxWidth()
++            .padding(horizontal = 16.dp, vertical = 4.dp),
++        horizontalArrangement = Arrangement.spacedBy(8.dp),
++    ) {
++        OutlinedTextField(
++            value = word,
++            onValueChange = { word = it },
++            label = { Text("Word") },
++            singleLine = true,
++            modifier = Modifier.weight(1f),
++        )
++        OutlinedTextField(
++            value = sayAs,
++            onValueChange = { sayAs = it },
++            label = { Text("Say as") },
++            singleLine = true,
++            modifier = Modifier.weight(1f),
++        )
++    }
++
++    TextButton(
++        onClick = {
++            onAdd(word, sayAs)
++            word = ""
++            sayAs = ""
++        },
++        enabled = word.isNotBlank(),
++        modifier = Modifier.padding(horizontal = 16.dp),
++    ) {
++        Text("Add")
++    }
++
++    if (entries.isEmpty()) {
++        Text(
++            text = "No entries yet.",
++            style = MaterialTheme.typography.bodySmall,
++            color = MaterialTheme.colorScheme.onSurfaceVariant,
++            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
++        )
++    }
++
++    entries.forEach { entry ->
++        ListItem(
++            headlineContent = { Text(entry.word) },
++            supportingContent = {
++                Text(if (entry.replacement.isEmpty()) "removed from speech" else entry.replacement)
++            },
++            trailingContent = {
++                IconButton(onClick = { onRemove(entry.word) }) {
++                    Icon(
++                        imageVector = Icons.Filled.Delete,
++                        contentDescription = "Remove ${entry.word}",
++                    )
++                }
++            },
++        )
++    }
++}
+diff --git a/app/src/main/java/app/marmalade/tts/ui/screen/SettingsViewModel.kt b/app/src/main/java/app/marmalade/tts/ui/screen/SettingsViewModel.kt
+index b087d2d..b94b62d 100644
+--- a/app/src/main/java/app/marmalade/tts/ui/screen/SettingsViewModel.kt
++++ b/app/src/main/java/app/marmalade/tts/ui/screen/SettingsViewModel.kt
+@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
+ import app.marmalade.tts.BuildConfig
+ import app.marmalade.tts.audio.SpeechPlayer
+ import app.marmalade.tts.data.SettingsRepository
++import app.marmalade.tts.preprocessing.UserPronunciations
+ import app.marmalade.tts.service.KeepaliveCoordinator
+ import app.marmalade.tts.service.KeepaliveMode
+ import app.marmalade.tts.ui.theme.ThemePreset
+@@ -13,6 +14,7 @@ import javax.inject.Inject
+ import kotlinx.coroutines.flow.SharingStarted
+ import kotlinx.coroutines.flow.StateFlow
+ import kotlinx.coroutines.flow.map
++import kotlinx.coroutines.flow.first
+ import kotlinx.coroutines.flow.stateIn
+ import kotlinx.coroutines.launch
+ 
+@@ -113,6 +115,36 @@ class SettingsViewModel @Inject constructor(
+      * Whether the legacy sherpa engines are shown in the engine lists.
+      * Defaults to [BuildConfig.DEBUG] until the first DataStore emission.
+      */
++    /** User pronunciations, for the editor in Advanced settings. */
++    val pronunciations: StateFlow<List<UserPronunciations.Entry>> = settings.pronunciations
++        .stateIn(
++            scope = viewModelScope,
++            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
++            initialValue = emptyList(),
++        )
++
++    /**
++     * Add or replace the entry for [word]. An empty [replacement] is kept as-is:
++     * it means "drop this word from speech".
++     */
++    fun addPronunciation(word: String, replacement: String) {
++        val clean = word.trim()
++        if (clean.isEmpty()) return
++        viewModelScope.launch {
++            val current = settings.pronunciations.first()
++                .filterNot { it.word.equals(clean, ignoreCase = true) }
++            settings.setPronunciations(current + UserPronunciations.Entry(clean, replacement.trim()))
++        }
++    }
++
++    /** Drop the entry for [word]. */
++    fun removePronunciation(word: String) {
++        viewModelScope.launch {
++            val current = settings.pronunciations.first()
++            settings.setPronunciations(current.filterNot { it.word.equals(word, ignoreCase = true) })
++        }
++    }
++
+     val showDeveloperEngines: StateFlow<Boolean> = settings.showDeveloperEngines
+         .stateIn(
+             scope = viewModelScope,
 diff --git a/app/src/test/java/app/marmalade/tts/data/KokoroBlendVoicesTest.kt b/app/src/test/java/app/marmalade/tts/data/KokoroBlendVoicesTest.kt
 new file mode 100644
 index 0000000..ec12f50
@@ -317,5 +712,93 @@ index 0000000..ec12f50
 +            assertTrue("$key is a blend and must not need genstats", !KokoroDirectVoiceCatalog.isBlend(key))
 +            assertTrue("$key has no speaker row", KokoroDirectVoiceCatalog.speakerIdFor(key) >= 0)
 +        }
++    }
++}
+diff --git a/app/src/test/java/app/marmalade/tts/preprocessing/UserPronunciationsTest.kt b/app/src/test/java/app/marmalade/tts/preprocessing/UserPronunciationsTest.kt
+new file mode 100644
+index 0000000..d821675
+--- /dev/null
++++ b/app/src/test/java/app/marmalade/tts/preprocessing/UserPronunciationsTest.kt
+@@ -0,0 +1,82 @@
++package app.marmalade.tts.preprocessing
++
++import app.marmalade.tts.preprocessing.UserPronunciations.Entry
++import org.junit.Assert.assertEquals
++import org.junit.Test
++
++/**
++ * User pronunciations: whole-word, case-insensitive, longest-first, and an
++ * empty replacement removes the word.
++ *
++ * Pure JVM — no engine, no device — so a broken matcher fails the build rather
++ * than shipping a book that reads a word wrong in a hundred places.
++ */
++class UserPronunciationsTest {
++
++    private fun apply(text: String, vararg pairs: Pair<String, String>): String =
++        UserPronunciations.apply(text, pairs.map { Entry(it.first, it.second) })
++
++    @Test
++    fun `replaces a whole word only`() {
++        // "Stone" must not be touched; the standalone "St" must be.
++        assertEquals("Stone and Saint", apply("Stone and St", "St" to "Saint"))
++        assertEquals("Saint", apply("St", "St" to "Saint"))
++    }
++
++    @Test
++    fun `matches case-insensitively`() {
++        assertEquals("Wuster", apply("Worcester", "worcester" to "Wuster"))
++        assertEquals("Wuster", apply("WORCESTER", "Worcester" to "Wuster"))
++    }
++
++    @Test
++    fun `longest entry wins`() {
++        assertEquals("Mister Who", apply("Dr Who", "Dr" to "Doctor", "Dr Who" to "Mister Who"))
++    }
++
++    @Test
++    fun `an empty replacement removes the word`() {
++        // The trailing space is left for the caller's whitespace collapse, which
++        // Preprocessor.apply already runs — see the module note there.
++        assertEquals("Chapter ", apply("Chapter 1", "1" to ""))
++        assertEquals("The end.", apply("The end.", "x" to ""))
++    }
++
++    @Test
++    fun `removing a word tidies the space before punctuation`() {
++        assertEquals("Well, then.", apply("Well , then.", "," to ","))
++    }
++
++    @Test
++    fun `digits count as word characters`() {
++        // "4" must not clip the "4" out of "40".
++        assertEquals("Chapter 40", apply("Chapter 40", "4" to "four"))
++        assertEquals("Chapter four", apply("Chapter 4", "4" to "four"))
++    }
++
++    @Test
++    fun `replacement text is literal, not a regex group`() {
++        assertEquals("cost $5", apply("cost X", "X" to "$5"))
++    }
++
++    @Test
++    fun `parse and format round-trip, keeping empty replacements`() {
++        val entries = listOf(Entry("Hermione", "Her-my-oh-nee"), Entry("Chapter", ""))
++        val stored = UserPronunciations.format(entries)
++        assertEquals("Hermione => Her-my-oh-nee\nChapter =>", stored)
++        assertEquals(entries, UserPronunciations.parse(stored))
++    }
++
++    @Test
++    fun `parse skips malformed lines`() {
++        assertEquals(
++            listOf(Entry("Word", "word")),
++            UserPronunciations.parse("garbage\nWord => word\n => nope"),
++        )
++    }
++
++    @Test
++    fun `no entries leaves the text alone`() {
++        assertEquals("anything at all", UserPronunciations.apply("anything at all", emptyList()))
 +    }
 +}
