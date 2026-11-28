@@ -1781,6 +1781,93 @@ open class KokoroDirectEngine @Inject constructor(
      * rather than stored. Falls back to speaker 0 if no parent resolves.
      */
     private fun fillBlendStyleScratch(parts: List<Pair<String, Float>>, len: Int, scratch: FloatBuffer) {
+        val view = voicesFloatView
+        if (view == null) {
+            fillStyleScratch(0, len, scratch)
+            return
+        }
+        val total = parts.sumOf { it.second.toDouble() }.toFloat().takeIf { it > 0f } ?: 1f
+        val clampedLen = len.coerceIn(0, MAX_TOKEN_LEN - 1)
+
+        // Accumulate into a plain array, then hand it to the buffer the same way
+        // [fillStyleScratch] does — one relative bulk put, no absolute indexing.
+        val mixed = FloatArray(STYLE_DIM)
+        val row = FloatArray(STYLE_DIM)
+        var used = 0
+        for ((parentKey, weight) in parts) {
+            val parentId = speakerIdFor(parentKey)
+            if (parentId < 0) {
+                Log.w(TAG, "blend parent '$parentKey' is not a speaker — skipping")
+                continue
+            }
+            val start = parentId * MAX_TOKEN_LEN * STYLE_DIM + clampedLen * STYLE_DIM
+            if (start + STYLE_DIM > view.limit()) continue
+            val src = view.duplicate().apply {
+                position(start)
+                limit(start + STYLE_DIM)
+            }
+            src.get(row)
+            val scale = weight / total
+            for (i in 0 until STYLE_DIM) mixed[i] += row[i] * scale
+            used++
+        }
+
+        // A zero, NaN or exploding row is what "only static" sounds like. Never
+        // ship one: fall back to the heaviest parent, which is a real voice.
+        var energy = 0.0f
+        var worst = 0.0f
+        for (v in mixed) {
+            energy += kotlin.math.abs(v)
+            worst = maxOf(worst, kotlin.math.abs(v))
+        }
+        val sane = used > 0 && energy.isFinite() && energy > 1e-4f && worst < 1e4f
+        Log.w(TAG, "blend row: parents=$used len=$clampedLen energy=$energy max=$worst sane=$sane")
+        if (!sane) {
+            val parent = parts.maxByOrNull { it.second }?.first
+            Log.w(TAG, "blend row unusable — using '$parent' row instead")
+            fillStyleScratch(speakerIdFor(parent ?: "").coerceAtLeast(0), len, scratch)
+            return
+        }
+        scratch.clear()
+        scratch.put(mixed)
+        scratch.rewind()
+    }
+
+    private fun fillStyleScratch(speakerId: Int, len: Int, scratch: FloatBuffer) {
+        scratch.clear()
+        val view = voicesFloatView
+        if (view == null) {
+            // No voices mapped — emit zeros (caller already logged earlier).
+            for (i in 0 until STYLE_DIM) scratch.put(0f)
+            scratch.rewind()
+            return
+        }
+        val clampedLen = len.coerceIn(0, MAX_TOKEN_LEN - 1)
+        val start = speakerId * MAX_TOKEN_LEN * STYLE_DIM + clampedLen * STYLE_DIM
+        if (start + STYLE_DIM > view.limit()) {
+            Log.w(TAG, "style lookup out of range (sid=$speakerId len=$clampedLen view=${view.limit()}) — using zeros")
+            for (i in 0 until STYLE_DIM) scratch.put(0f)
+            scratch.rewind()
+            return
+        }
+        // Independent cursor over the mapped buffer; no data copy.
+        val src = view.duplicate()
+        src.position(start)
+        src.limit(start + STYLE_DIM)
+        scratch.put(src)
+        scratch.rewind()
+    }
+
+    /**
+     * Fill [scratch] with the style row of a blended voice: the weighted mean of
+     * its parents' rows at the same phoneme position, in the same
+     * `[speaker, MAX_TOKEN_LEN, STYLE_DIM]` layout [fillStyleScratch] reads.
+     *
+     * A blend has no row of its own in `voices.bin`, and the file's size is
+     * checked against the model's speaker count, so the mix is computed here
+     * rather than stored. Falls back to speaker 0 if no parent resolves.
+     */
+    private fun fillBlendStyleScratch(parts: List<Pair<String, Float>>, len: Int, scratch: FloatBuffer) {
         scratch.clear()
         val view = voicesFloatView
         if (view == null) {

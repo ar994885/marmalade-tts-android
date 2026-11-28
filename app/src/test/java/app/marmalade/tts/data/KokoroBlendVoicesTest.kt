@@ -80,6 +80,7 @@ class KokoroBlendVoicesTest {
         assertEquals("af_nicole", KokoroDirectVoiceCatalog.blendStatsParent("af_nicole_strong"))
         assertEquals("af_nicole", KokoroDirectVoiceCatalog.blendStatsParent("af_nicole_medium"))
         assertEquals("bf_emma", KokoroDirectVoiceCatalog.blendStatsParent("bf_ember"))
+        assertEquals("af_bella", KokoroDirectVoiceCatalog.blendStatsParent("af_bellaclone"))
         assertNull(KokoroDirectVoiceCatalog.blendStatsParent("af_bella"))
     }
 

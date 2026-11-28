@@ -128,6 +128,10 @@ object KokoroDirectVoiceCatalog {
         "af_nicole_strong" to mapOf("af_nicole" to 0.7f, "af_bella" to 0.3f),
         "af_nicole_medium" to mapOf("af_nicole" to 0.5f, "af_bella" to 0.5f),
         "bf_ember" to mapOf("bf_emma" to 0.5f, "bf_alice" to 0.5f),
+        // Diagnostic: one parent at full weight, so it must sound exactly like
+        // `af_bella`. If it does, the blend path works and a bad mix is the
+        // problem; if it is static too, the path itself is wrong.
+        "af_bellaclone" to mapOf("af_bella" to 1.0f),
     )
 
     /** Whether [voiceKey] is a blend rather than a speaker in `voices.bin`. */
