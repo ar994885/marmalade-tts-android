@@ -384,7 +384,7 @@ index 75d4873..254c114 100644
          // with KeepaliveCoordinator via EngineWarmup); otherwise warm just
          // the engine this device would actually route to, because a warm-all
 diff --git a/app/src/main/java/app/marmalade/tts/ui/screen/AdvancedSettingsScreen.kt b/app/src/main/java/app/marmalade/tts/ui/screen/AdvancedSettingsScreen.kt
-index 0aa7978..01aac7f 100644
+index 0aa7978..e479e80 100644
 --- a/app/src/main/java/app/marmalade/tts/ui/screen/AdvancedSettingsScreen.kt
 +++ b/app/src/main/java/app/marmalade/tts/ui/screen/AdvancedSettingsScreen.kt
 @@ -3,10 +3,12 @@ package app.marmalade.tts.ui.screen
@@ -426,7 +426,15 @@ index 0aa7978..01aac7f 100644
  import androidx.compose.ui.Modifier
  import androidx.compose.ui.res.stringResource
  import androidx.compose.ui.semantics.Role
-@@ -60,6 +68,7 @@ fun AdvancedSettingsScreen(
+@@ -37,6 +45,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
+ import androidx.lifecycle.compose.collectAsStateWithLifecycle
+ import app.marmalade.tts.R
+ import app.marmalade.tts.install.EngineCatalog
++import app.marmalade.tts.preprocessing.UserPronunciations
+ import app.marmalade.tts.ui.MarmaladeFilterChip
+ import app.marmalade.tts.ui.theme.depth
+ 
+@@ -60,6 +69,7 @@ fun AdvancedSettingsScreen(
  ) {
      val intraOpThreads by viewModel.intraOpThreads.collectAsStateWithLifecycle()
      val showDeveloperEngines by viewModel.showDeveloperEngines.collectAsStateWithLifecycle()
@@ -434,7 +442,7 @@ index 0aa7978..01aac7f 100644
  
      Scaffold(
          // Nested-Scaffold inset handoff — see SpeakScreen for the full note.
-@@ -96,6 +105,14 @@ fun AdvancedSettingsScreen(
+@@ -96,6 +106,14 @@ fun AdvancedSettingsScreen(
                  onThreadsSelected = viewModel::setIntraOpThreads,
              )
  
@@ -449,7 +457,7 @@ index 0aa7978..01aac7f 100644
              // Nothing for it to reveal in the Play build — see
              // EngineCatalog.developerModeRevealsAnything.
              if (EngineCatalog.developerModeRevealsAnything()) {
-@@ -261,3 +278,96 @@ private fun SectionHeader(label: String) {
+@@ -261,3 +279,96 @@ private fun SectionHeader(label: String) {
              ),
      )
  }
