@@ -1,0 +1,31 @@
+name: Apply blend patch
+
+# One-time: applies marmalade-blend-voices.patch (uploaded to the repo root)
+# and commits the result. Delete this workflow and the .patch afterwards.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  apply:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check the patch still applies
+        run: git apply --check --verbose marmalade-blend-voices.patch
+
+      - name: Apply it
+        run: git apply marmalade-blend-voices.patch
+
+      - name: Commit and push
+        run: |
+          git config user.name  "blend patch"
+          git config user.email "actions@users.noreply.github.com"
+          git add -A
+          git commit -m "Kokoro: blended voices (af_mynicole, af_nicole_strong, af_nicole_medium, bf_ember)"
+          git push
