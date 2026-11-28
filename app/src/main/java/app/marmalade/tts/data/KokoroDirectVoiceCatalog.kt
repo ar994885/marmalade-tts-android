@@ -113,8 +113,48 @@ object KokoroDirectVoiceCatalog {
         seed("zm_yunyang"),
     ).mapIndexed { i, v -> v.copy(sortOrder = i) }
 
-    /** The voices the app offers: every speaker but [retiredVoices]. */
-    val voices: List<VoiceMeta> = speakerVoices.filter { it.id !in retiredVoices }
+    /**
+     * Blended voices: weights over existing speaker keys, normalised when used.
+     * `af_mynicole` is Kokoro's own `0.3 * af_nicole + 0.7 * af_bella`, the same
+     * arithmetic the desktop tooling allows with `.pt` files — applied here to
+     * the `voices.bin` style rows instead of to tensors on disk.
+     *
+     * A blend is not a speaker: [speakerIdFor] returns -1 for it, the engine
+     * mixes its parents' rows ([KokoroDirectEngine.fillBlendStyleScratch]) and
+     * mixes their generator statistics the same way.
+     */
+    val blends: Map<String, Map<String, Float>> = mapOf(
+        "af_mynicole" to mapOf("af_nicole" to 0.3f, "af_bella" to 0.7f),
+        "af_nicole_strong" to mapOf("af_nicole" to 0.7f, "af_bella" to 0.3f),
+        "af_nicole_medium" to mapOf("af_nicole" to 0.5f, "af_bella" to 0.5f),
+        "bf_ember" to mapOf("bf_emma" to 0.5f, "bf_alice" to 0.5f),
+    )
+
+    /** Whether [voiceKey] is a blend rather than a speaker in `voices.bin`. */
+    fun isBlend(voiceKey: String): Boolean = blends.containsKey(voiceKey)
+
+    /** Parent keys of a blend with their weights, or null when it is not one. */
+    fun blendParts(voiceKey: String): List<Pair<String, Float>>? =
+        blends[voiceKey]?.map { (key, weight) -> key to weight }
+
+    /** Blend entries for the picker, after the real speakers in [voices]. */
+    private val blendVoices: List<VoiceMeta> = blends.map { (key, parts) ->
+        val first = parts.keys.first()
+        val mix = parts.values.joinToString("/") { "${(it * 100).toInt()}" }
+        VoiceMeta(
+            id = voiceId(key),
+            engine = ENGINE,
+            displayName = "${prettyName(key)} ($mix)",
+            languageCode = languageFor(first) ?: "en-US",
+            sampleRate = SAMPLE_RATE,
+            gender = genderFor(first),
+            isInstalled = false,
+            sortOrder = speakerVoices.size + blends.keys.indexOf(key),
+        )
+    }
+
+    /** The voices the app offers: every speaker but [retiredVoices], then the blends. */
+    val voices: List<VoiceMeta> = speakerVoices.filter { it.id !in retiredVoices } + blendVoices
 
     /**
      * Map a raw voice key (the `af_bella` part of the voice id — NOT the

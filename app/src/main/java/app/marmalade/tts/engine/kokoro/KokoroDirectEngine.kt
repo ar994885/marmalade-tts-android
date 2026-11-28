@@ -1412,12 +1412,45 @@ open class KokoroDirectEngine @Inject constructor(
      * missing file is a broken bundle, not a fallback. Caller holds [synthLock].
      */
     private fun genStatsModel(voiceKey: String): FloatArray {
+        KokoroDirectVoiceCatalog.blendParts(voiceKey)?.let { parts ->
+            return genStatsModels.getOrPut("blend:$voiceKey") { blendedGenStats(parts) }
+        }
         val key = genStatsKeyFor(voiceKey, genStatsVoiceKeys)
         return genStatsModels.getOrPut(key) {
             // The streaming layout check ([hasStreamingLayout]) found every one of [genStatsVoiceKeys].
             val bytes = File(engineDir, "$GENSTATS_DIR/$key.bin").readBytes()
             FloatArray(bytes.size / 4).also { ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(it) }
         }
+    }
+
+    /**
+     * A blended voice's generator statistics: the weighted mean of its parents'
+     * `genstats/<key>.bin` tables, which is the closest thing to "the statistics
+     * of a voice that was never rendered". A missing parent file is skipped; if
+     * none is readable the first voice's table is used, as [genStatsKeyFor] does
+     * for any unknown key.
+     */
+    private fun blendedGenStats(parts: List<Pair<String, Float>>): FloatArray {
+        val total = parts.sumOf { it.second.toDouble() }.toFloat().takeIf { it > 0f } ?: 1f
+        var acc: FloatArray? = null
+        for ((parentKey, weight) in parts) {
+            val file = File(engineDir, "$GENSTATS_DIR/$parentKey.bin")
+            if (!file.isFile) {
+                Log.w(TAG, "blend parent stats '$parentKey' missing — skipping")
+                continue
+            }
+            val bytes = file.readBytes()
+            val floats = FloatArray(bytes.size / 4).also {
+                ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(it)
+            }
+            val target = acc ?: FloatArray(floats.size).also { acc = it }
+            if (target.size != floats.size) continue
+            val scale = weight / total
+            for (i in target.indices) target[i] += floats[i] * scale
+        }
+        // Nothing readable: behave like an unknown key and borrow the first voice's
+        // table, which is what genStatsKeyFor does.
+        return acc ?: genStatsModel(genStatsVoiceKeys.first())
     }
 
     private fun floatsOf(tensor: OnnxTensor): FloatArray =
@@ -1524,8 +1557,9 @@ open class KokoroDirectEngine @Inject constructor(
         speed: Float,
         styleRow: Int,
     ): Map<String, OnnxTensor> {
-        val sid = speakerIdFor(voiceName)
-        if (sid < 0) {
+        val blend = KokoroDirectVoiceCatalog.blendParts(voiceName)
+        val sid = if (blend != null) -1 else speakerIdFor(voiceName)
+        if (sid < 0 && blend == null) {
             Log.w(TAG, "unknown voice '$voiceName' — falling back to speaker 0")
         }
         val resolvedSid = if (sid >= 0) sid else 0
@@ -1533,7 +1567,11 @@ open class KokoroDirectEngine @Inject constructor(
         // Fill reusable scratch buffers directly — no intermediate FloatArray.
         val styleFloat = styleScratchFloat ?: error("style scratch missing")
         val speedFloat = speedScratchFloat ?: error("speed scratch missing")
-        fillStyleScratch(resolvedSid, styleRow, styleFloat)
+        if (blend != null) {
+            fillBlendStyleScratch(blend, styleRow, styleFloat)
+        } else {
+            fillStyleScratch(resolvedSid, styleRow, styleFloat)
+        }
         speedFloat.clear()
         speedFloat.put(speed)
         speedFloat.rewind()
@@ -1759,6 +1797,52 @@ open class KokoroDirectEngine @Inject constructor(
         scratch.rewind()
     }
 
+    /**
+     * Fill [scratch] with the style row of a blended voice: the weighted mean of
+     * its parents' rows at the same phoneme position, in the same
+     * `[speaker, MAX_TOKEN_LEN, STYLE_DIM]` layout [fillStyleScratch] reads.
+     *
+     * A blend has no row of its own in `voices.bin`, and the file's size is
+     * checked against the model's speaker count, so the mix is computed here
+     * rather than stored. Falls back to speaker 0 if no parent resolves.
+     */
+    private fun fillBlendStyleScratch(parts: List<Pair<String, Float>>, len: Int, scratch: FloatBuffer) {
+        scratch.clear()
+        val view = voicesFloatView
+        if (view == null) {
+            for (i in 0 until STYLE_DIM) scratch.put(0f)
+            scratch.rewind()
+            return
+        }
+        val total = parts.sumOf { it.second.toDouble() }.toFloat().takeIf { it > 0f } ?: 1f
+        val clampedLen = len.coerceIn(0, MAX_TOKEN_LEN - 1)
+        val row = FloatArray(STYLE_DIM)
+        var mixed = false
+        for ((parentKey, weight) in parts) {
+            val parentId = speakerIdFor(parentKey)
+            if (parentId < 0) {
+                Log.w(TAG, "blend parent '$parentKey' is not a speaker — skipping")
+                continue
+            }
+            val start = parentId * MAX_TOKEN_LEN * STYLE_DIM + clampedLen * STYLE_DIM
+            if (start + STYLE_DIM > view.limit()) continue
+            val src = view.duplicate().apply {
+                position(start)
+                limit(start + STYLE_DIM)
+            }
+            src.get(row)
+            val scale = weight / total
+            for (i in 0 until STYLE_DIM) scratch.put(i, scratch.get(i) + row[i] * scale)
+            mixed = true
+        }
+        if (!mixed) {
+            Log.w(TAG, "blend had no usable parent — falling back to speaker 0")
+            fillStyleScratch(0, len, scratch)
+            return
+        }
+        scratch.rewind()
+    }
+
     /** Cast ORT's polymorphic output into a flat FloatArray. */
     private fun extractWaveform(value: Any?): FloatArray = when (value) {
         is FloatArray -> value
@@ -1931,7 +2015,9 @@ open class KokoroDirectEngine @Inject constructor(
          * voices passes its own keys ([genStatsVoiceKeys]).
          */
         internal val CATALOG_VOICE_KEYS: List<String> =
-            KokoroDirectVoiceCatalog.voices.map { it.id.substringAfter(':') }
+            KokoroDirectVoiceCatalog.voices
+                .map { it.id.substringAfter(':') }
+                .filterNot { KokoroDirectVoiceCatalog.isBlend(it) }
 
         /** Whether [dir] holds the streaming pair and the generator statistics of every one of [voiceKeys]. */
         internal fun hasStreamingLayout(dir: File, voiceKeys: List<String> = CATALOG_VOICE_KEYS): Boolean =
