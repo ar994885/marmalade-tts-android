@@ -1412,45 +1412,19 @@ open class KokoroDirectEngine @Inject constructor(
      * missing file is a broken bundle, not a fallback. Caller holds [synthLock].
      */
     private fun genStatsModel(voiceKey: String): FloatArray {
-        KokoroDirectVoiceCatalog.blendParts(voiceKey)?.let { parts ->
-            return genStatsModels.getOrPut("blend:$voiceKey") { blendedGenStats(parts) }
+        // A blend speaks with its dominant parent's statistics: those tables are
+        // fitted coefficients (see KokoroGenStats.normTable), and averaging them
+        // cancels the variance towards zero — an exploding gain, i.e. static.
+        val statsKey = KokoroDirectVoiceCatalog.blendStatsParent(voiceKey) ?: voiceKey
+        if (statsKey != voiceKey) {
+            Log.i(TAG, "blend '$voiceKey' uses '$statsKey' generator statistics")
         }
-        val key = genStatsKeyFor(voiceKey, genStatsVoiceKeys)
+        val key = genStatsKeyFor(statsKey, genStatsVoiceKeys)
         return genStatsModels.getOrPut(key) {
             // The streaming layout check ([hasStreamingLayout]) found every one of [genStatsVoiceKeys].
             val bytes = File(engineDir, "$GENSTATS_DIR/$key.bin").readBytes()
             FloatArray(bytes.size / 4).also { ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(it) }
         }
-    }
-
-    /**
-     * A blended voice's generator statistics: the weighted mean of its parents'
-     * `genstats/<key>.bin` tables, which is the closest thing to "the statistics
-     * of a voice that was never rendered". A missing parent file is skipped; if
-     * none is readable the first voice's table is used, as [genStatsKeyFor] does
-     * for any unknown key.
-     */
-    private fun blendedGenStats(parts: List<Pair<String, Float>>): FloatArray {
-        val total = parts.sumOf { it.second.toDouble() }.toFloat().takeIf { it > 0f } ?: 1f
-        var acc: FloatArray? = null
-        for ((parentKey, weight) in parts) {
-            val file = File(engineDir, "$GENSTATS_DIR/$parentKey.bin")
-            if (!file.isFile) {
-                Log.w(TAG, "blend parent stats '$parentKey' missing — skipping")
-                continue
-            }
-            val bytes = file.readBytes()
-            val floats = FloatArray(bytes.size / 4).also {
-                ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(it)
-            }
-            val target = acc ?: FloatArray(floats.size).also { acc = it }
-            if (target.size != floats.size) continue
-            val scale = weight / total
-            for (i in target.indices) target[i] += floats[i] * scale
-        }
-        // Nothing readable: behave like an unknown key and borrow the first voice's
-        // table, which is what genStatsKeyFor does.
-        return acc ?: genStatsModel(genStatsVoiceKeys.first())
     }
 
     private fun floatsOf(tensor: OnnxTensor): FloatArray =

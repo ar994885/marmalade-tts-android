@@ -67,6 +67,22 @@ class KokoroBlendVoicesTest {
         }
     }
 
+    /**
+     * The generator statistics are fitted coefficients, not averages: `var` is a
+     * linear model and the gain is `scale / sqrt(var + eps)`. Interpolating two
+     * voices' tables cancels the variance towards zero and the gain explodes —
+     * on device that is full-scale static, which is why a blend borrows the
+     * heaviest parent's table whole.
+     */
+    @Test
+    fun `a blend takes its statistics from the heaviest parent`() {
+        assertEquals("af_bella", KokoroDirectVoiceCatalog.blendStatsParent("af_mynicole"))
+        assertEquals("af_nicole", KokoroDirectVoiceCatalog.blendStatsParent("af_nicole_strong"))
+        assertEquals("af_nicole", KokoroDirectVoiceCatalog.blendStatsParent("af_nicole_medium"))
+        assertEquals("bf_emma", KokoroDirectVoiceCatalog.blendStatsParent("bf_ember"))
+        assertNull(KokoroDirectVoiceCatalog.blendStatsParent("af_bella"))
+    }
+
     @Test
     fun `blendParts returns null for a speaker`() {
         assertNull(KokoroDirectVoiceCatalog.blendParts("af_bella"))
