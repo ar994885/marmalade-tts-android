@@ -1,8 +1,8 @@
-name: Apply blend patch
+name: Apply patch (blended voices + pronunciations)
 
 # Applies marmalade-blend-voices.patch on top of UPSTREAM main, discarding any
-# earlier copy of the patch in this fork. Idempotent: run it again after a
-# patch update and it starts from the same clean base.
+# earlier copy of the patch in this fork. Idempotent: run it again after a patch
+# update and it starts from the same clean base.
 on:
   workflow_dispatch:
 
@@ -15,7 +15,15 @@ env:
     app/src/main/java/app/marmalade/tts/data/KokoroDirectVoiceCatalog.kt
     app/src/main/java/app/marmalade/tts/engine/kokoro/KokoroDirectEngine.kt
     app/src/main/java/app/marmalade/tts/MarmaladeTtsApplication.kt
-  NEW_TEST: app/src/test/java/app/marmalade/tts/data/KokoroBlendVoicesTest.kt
+    app/src/main/java/app/marmalade/tts/data/SettingsRepository.kt
+    app/src/main/java/app/marmalade/tts/preprocessing/Preprocessor.kt
+    app/src/main/java/app/marmalade/tts/service/MarmaladeTtsService.kt
+    app/src/main/java/app/marmalade/tts/ui/screen/SettingsViewModel.kt
+    app/src/main/java/app/marmalade/tts/ui/screen/AdvancedSettingsScreen.kt
+  NEW_FILES: >-
+    app/src/test/java/app/marmalade/tts/data/KokoroBlendVoicesTest.kt
+    app/src/test/java/app/marmalade/tts/preprocessing/UserPronunciationsTest.kt
+    app/src/main/java/app/marmalade/tts/preprocessing/UserPronunciations.kt
 
 jobs:
   apply:
@@ -30,7 +38,7 @@ jobs:
           git remote add upstream "$UPSTREAM"
           git fetch --depth 1 upstream main
           git checkout upstream/main -- $PATCHED_FILES
-          rm -f "$NEW_TEST"
+          for f in $NEW_FILES; do rm -f "$f"; done
 
       - name: Check the patch applies
         run: git apply --check --verbose marmalade-blend-voices.patch
@@ -43,5 +51,5 @@ jobs:
           git config user.name  "blend patch"
           git config user.email "actions@users.noreply.github.com"
           git add -A
-          git commit -m "Kokoro: blended voices (af_mynicole, af_nicole_strong, af_nicole_medium, bf_ember)"
+          git commit -m "Kokoro blended voices + user pronunciations"
           git push
