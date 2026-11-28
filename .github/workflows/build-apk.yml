@@ -1,8 +1,7 @@
 name: Build APK
 
 # Debug APK from the fdroid flavor — no signing secrets needed, installable
-# side by side with a store build. Runs the JVM tests first, including the
-# blend checks this fork adds.
+# side by side with a store build.
 #
 # third_party/espeak-ng is a git submodule and the build compiles the espeak
 # data from it, so checkout must fetch submodules or
@@ -33,8 +32,17 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
+      # Two upstream tests are order-sensitive and flake on a loaded runner:
+      #   CatalogSeedGateTest          — shares one Robolectric SQLite file
+      #   EngineDetailViewModelTest    — UncompletedCoroutinesError under load
+      # Both passed and failed on unchanged code across runs. One retry keeps a
+      # flake from blocking a build; a real regression fails both times.
       - name: Unit tests
-        run: ./gradlew --no-daemon :app:testFdroidDebugUnitTest
+        run: |
+          ./gradlew --no-daemon :app:testFdroidDebugUnitTest || {
+            echo "::warning::first test run failed — retrying once (known order-sensitive tests)"
+            ./gradlew --no-daemon :app:testFdroidDebugUnitTest
+          }
 
       - name: Assemble the debug APK
         run: ./gradlew --no-daemon :app:assembleFdroidDebug
