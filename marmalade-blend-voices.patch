@@ -274,12 +274,97 @@ index 0a9b01a..4178358 100644
          // Final whitespace collapse, newline-preserving (see the module
          // comment for why this diverges from the CLI's flat collapse).
          return collapseWhitespacePreservingNewlines(out)
+diff --git a/app/src/main/java/app/marmalade/tts/preprocessing/PronunciationFile.kt b/app/src/main/java/app/marmalade/tts/preprocessing/PronunciationFile.kt
+new file mode 100644
+index 0000000..919b4f1
+--- /dev/null
++++ b/app/src/main/java/app/marmalade/tts/preprocessing/PronunciationFile.kt
+@@ -0,0 +1,79 @@
++package app.marmalade.tts.preprocessing
++
++import app.marmalade.tts.preprocessing.UserPronunciations.Entry
++import org.json.JSONArray
++import org.json.JSONObject
++
++/**
++ * Reading a pronunciation list out of a file the user picked.
++ *
++ * Two shapes, both accepted, because people keep these lists by hand and in
++ * other tools:
++ *
++ * ```json
++ * { "Hermione": "Her-my-oh-nee", "Worcester": "Wuster", "Chapter": "" }
++ * ```
++ * ```json
++ * [ {"word": "Hermione", "replacement": "Her-my-oh-nee"},
++ *   {"word": "Chapter",    "replacement": ""} ]
++ * ```
++ *
++ * and a plain text list, one `word => replacement` per line — the same form the
++ * app stores, so a saved list can be edited in a text editor and imported back.
++ *
++ * Tolerant on purpose: a malformed entry is skipped, never thrown, and an empty
++ * replacement is kept — that is the "remove this word" case, not a mistake.
++ * org.json rather than a new dependency, matching the project's precedent
++ * ([app.marmalade.tts.audio.EffectBlockJson]).
++ */
++object PronunciationFile {
++
++    /** Parse [raw] as JSON, falling back to the line format. Never throws. */
++    fun parse(raw: String): List<Entry> {
++        val trimmed = raw.trim()
++        if (trimmed.isEmpty()) return emptyList()
++        val fromJson = runCatching { parseJson(trimmed) }.getOrNull()
++        if (fromJson != null && fromJson.isNotEmpty()) return fromJson
++        return UserPronunciations.parse(raw)
++    }
++
++    private fun parseJson(raw: String): List<Entry> = when (raw.first()) {
++        '{' -> fromObject(JSONObject(raw))
++        '[' -> fromArray(JSONArray(raw))
++        else -> emptyList()
++    }
++
++    /** `{"word": "say as", …}` */
++    private fun fromObject(obj: JSONObject): List<Entry> =
++        obj.keys().asSequence()
++            .mapNotNull { key ->
++                val word = key.trim()
++                if (word.isEmpty()) null else Entry(word, obj.optString(key, "").trim())
++            }
++            .toList()
++
++    /** `[{"word": …, "replacement": …}, …]`, also accepting `["word", "say as"]` pairs. */
++    private fun fromArray(arr: JSONArray): List<Entry> {
++        val out = ArrayList<Entry>(arr.length())
++        for (i in 0 until arr.length()) {
++            when (val item = arr.opt(i)) {
++                is JSONObject -> {
++                    val word = (item.optString("word", item.optString("term", ""))).trim()
++                    if (word.isNotEmpty()) {
++                        out += Entry(word, item.optString("replacement", item.optString("sayAs", "")).trim())
++                    }
++                }
++                is JSONArray -> {
++                    if (item.length() >= 1) {
++                        val word = item.optString(0, "").trim()
++                        if (word.isNotEmpty()) {
++                            out += Entry(word, item.optString(1, "").trim())
++                        }
++                    }
++                }
++                else -> Unit
++            }
++        }
++        return out
++    }
++}
 diff --git a/app/src/main/java/app/marmalade/tts/preprocessing/UserPronunciations.kt b/app/src/main/java/app/marmalade/tts/preprocessing/UserPronunciations.kt
 new file mode 100644
-index 0000000..eea0ef4
+index 0000000..c9a75e2
 --- /dev/null
 +++ b/app/src/main/java/app/marmalade/tts/preprocessing/UserPronunciations.kt
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,112 @@
 +package app.marmalade.tts.preprocessing
 +
 +/**
@@ -369,6 +454,20 @@ index 0000000..eea0ef4
 +    fun apply(text: String): String = apply(text, entries)
 +
 +    /**
++     * Merge [imported] into [existing]: an imported entry replaces the existing
++     * one for the same word (case-insensitive), everything else is kept. Returns
++     * the merged list, existing order first so the list doesn't jump around
++     * after an import.
++     */
++    fun merge(existing: List<Entry>, imported: List<Entry>): List<Entry> {
++        if (imported.isEmpty()) return existing
++        val byWord = LinkedHashMap<String, Entry>()
++        for (entry in existing) byWord[entry.word.lowercase()] = entry
++        for (entry in imported) byWord[entry.word.lowercase()] = entry
++        return byWord.values.toList()
++    }
++
++    /**
 +     * Whole-word, case-insensitive. Letters and digits both count as word
 +     * characters, so `4` in "Chapter 4" is not clipped out of "Chapter 40".
 +     */
@@ -405,7 +504,7 @@ index 75d4873..254c114 100644
          // with KeepaliveCoordinator via EngineWarmup); otherwise warm just
          // the engine this device would actually route to, because a warm-all
 diff --git a/app/src/main/java/app/marmalade/tts/ui/screen/AdvancedSettingsScreen.kt b/app/src/main/java/app/marmalade/tts/ui/screen/AdvancedSettingsScreen.kt
-index 0aa7978..e479e80 100644
+index 0aa7978..415a75a 100644
 --- a/app/src/main/java/app/marmalade/tts/ui/screen/AdvancedSettingsScreen.kt
 +++ b/app/src/main/java/app/marmalade/tts/ui/screen/AdvancedSettingsScreen.kt
 @@ -3,10 +3,12 @@ package app.marmalade.tts.ui.screen
@@ -447,15 +546,25 @@ index 0aa7978..e479e80 100644
  import androidx.compose.ui.Modifier
  import androidx.compose.ui.res.stringResource
  import androidx.compose.ui.semantics.Role
-@@ -37,6 +45,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
+@@ -37,8 +45,17 @@ import androidx.hilt.navigation.compose.hiltViewModel
  import androidx.lifecycle.compose.collectAsStateWithLifecycle
  import app.marmalade.tts.R
  import app.marmalade.tts.install.EngineCatalog
 +import app.marmalade.tts.preprocessing.UserPronunciations
  import app.marmalade.tts.ui.MarmaladeFilterChip
  import app.marmalade.tts.ui.theme.depth
++import android.widget.Toast
++import androidx.activity.compose.rememberLauncherForActivityResult
++import androidx.activity.result.contract.ActivityResultContracts
++import androidx.compose.runtime.rememberCoroutineScope
++import androidx.compose.ui.platform.LocalContext
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.withContext
  
-@@ -60,6 +69,7 @@ fun AdvancedSettingsScreen(
+ // -----------------------------------------------------------------------------
+ // Advanced settings — a leaf detail screen off Settings (nav bar hidden).
+@@ -60,6 +77,7 @@ fun AdvancedSettingsScreen(
  ) {
      val intraOpThreads by viewModel.intraOpThreads.collectAsStateWithLifecycle()
      val showDeveloperEngines by viewModel.showDeveloperEngines.collectAsStateWithLifecycle()
@@ -463,7 +572,7 @@ index 0aa7978..e479e80 100644
  
      Scaffold(
          // Nested-Scaffold inset handoff — see SpeakScreen for the full note.
-@@ -96,6 +106,14 @@ fun AdvancedSettingsScreen(
+@@ -96,6 +114,15 @@ fun AdvancedSettingsScreen(
                  onThreadsSelected = viewModel::setIntraOpThreads,
              )
  
@@ -473,12 +582,13 @@ index 0aa7978..e479e80 100644
 +                entries = pronunciations,
 +                onAdd = viewModel::addPronunciation,
 +                onRemove = viewModel::removePronunciation,
++                onImport = viewModel::importPronunciations,
 +            )
 +
              // Nothing for it to reveal in the Play build — see
              // EngineCatalog.developerModeRevealsAnything.
              if (EngineCatalog.developerModeRevealsAnything()) {
-@@ -261,3 +279,96 @@ private fun SectionHeader(label: String) {
+@@ -261,3 +288,135 @@ private fun SectionHeader(label: String) {
              ),
      )
  }
@@ -500,6 +610,7 @@ index 0aa7978..e479e80 100644
 +    entries: List<UserPronunciations.Entry>,
 +    onAdd: (String, String) -> Unit,
 +    onRemove: (String) -> Unit,
++    onImport: suspend (String) -> Int,
 +) {
 +    SectionHeader("Pronunciations")
 +
@@ -537,16 +648,54 @@ index 0aa7978..e479e80 100644
 +        )
 +    }
 +
-+    TextButton(
-+        onClick = {
-+            onAdd(word, sayAs)
-+            word = ""
-+            sayAs = ""
-+        },
-+        enabled = word.isNotBlank(),
++    val context = LocalContext.current
++    val scope = rememberCoroutineScope()
++    // JSON (either shape) or a plain `word => replacement` list — see
++    // PronunciationFile. OpenDocument so any provider works, and the file is
++    // only ever read.
++    val picker = rememberLauncherForActivityResult(
++        ActivityResultContracts.OpenDocument(),
++    ) { uri ->
++        if (uri != null) {
++            scope.launch {
++                val text = withContext(Dispatchers.IO) {
++                    runCatching {
++                        context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
++                    }.getOrNull()
++                }
++                val imported = if (text == null) -1 else onImport(text)
++                Toast.makeText(
++                    context,
++                    when {
++                        imported < 0 -> "Could not read that file"
++                        imported == 0 -> "No entries found in that file"
++                        else -> "Imported $imported"
++                    },
++                    Toast.LENGTH_SHORT,
++                ).show()
++            }
++        }
++    }
++
++    Row(
 +        modifier = Modifier.padding(horizontal = 16.dp),
++        horizontalArrangement = Arrangement.spacedBy(8.dp),
 +    ) {
-+        Text("Add")
++        TextButton(
++            onClick = {
++                onAdd(word, sayAs)
++                word = ""
++                sayAs = ""
++            },
++            enabled = word.isNotBlank(),
++        ) {
++            Text("Add")
++        }
++        TextButton(
++            onClick = { picker.launch(arrayOf("application/json", "text/plain")) },
++        ) {
++            Text("Import from file")
++        }
 +    }
 +
 +    if (entries.isEmpty()) {
@@ -576,18 +725,19 @@ index 0aa7978..e479e80 100644
 +    }
 +}
 diff --git a/app/src/main/java/app/marmalade/tts/ui/screen/SettingsViewModel.kt b/app/src/main/java/app/marmalade/tts/ui/screen/SettingsViewModel.kt
-index b087d2d..b94b62d 100644
+index b087d2d..333c37a 100644
 --- a/app/src/main/java/app/marmalade/tts/ui/screen/SettingsViewModel.kt
 +++ b/app/src/main/java/app/marmalade/tts/ui/screen/SettingsViewModel.kt
-@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
+@@ -5,6 +5,8 @@ import androidx.lifecycle.viewModelScope
  import app.marmalade.tts.BuildConfig
  import app.marmalade.tts.audio.SpeechPlayer
  import app.marmalade.tts.data.SettingsRepository
++import app.marmalade.tts.preprocessing.PronunciationFile
 +import app.marmalade.tts.preprocessing.UserPronunciations
  import app.marmalade.tts.service.KeepaliveCoordinator
  import app.marmalade.tts.service.KeepaliveMode
  import app.marmalade.tts.ui.theme.ThemePreset
-@@ -13,6 +14,7 @@ import javax.inject.Inject
+@@ -13,6 +15,7 @@ import javax.inject.Inject
  import kotlinx.coroutines.flow.SharingStarted
  import kotlinx.coroutines.flow.StateFlow
  import kotlinx.coroutines.flow.map
@@ -595,7 +745,7 @@ index b087d2d..b94b62d 100644
  import kotlinx.coroutines.flow.stateIn
  import kotlinx.coroutines.launch
  
-@@ -113,6 +115,36 @@ class SettingsViewModel @Inject constructor(
+@@ -113,6 +116,49 @@ class SettingsViewModel @Inject constructor(
       * Whether the legacy sherpa engines are shown in the engine lists.
       * Defaults to [BuildConfig.DEBUG] until the first DataStore emission.
       */
@@ -619,6 +769,19 @@ index b087d2d..b94b62d 100644
 +                .filterNot { it.word.equals(clean, ignoreCase = true) }
 +            settings.setPronunciations(current + UserPronunciations.Entry(clean, replacement.trim()))
 +        }
++    }
++
++    /**
++     * Import entries from a picked file's text (JSON or `word => replacement`
++     * lines). Imported entries replace same-word existing ones. Returns how many
++     * entries the file contributed, so the caller can say so.
++     */
++    suspend fun importPronunciations(text: String): Int {
++        val imported = PronunciationFile.parse(text)
++        if (imported.isEmpty()) return 0
++        val current = settings.pronunciations.first()
++        settings.setPronunciations(UserPronunciations.merge(current, imported))
++        return imported.size
 +    }
 +
 +    /** Drop the entry for [word]. */
@@ -741,6 +904,95 @@ index 0000000..ec12f50
 +            assertTrue("$key is a blend and must not need genstats", !KokoroDirectVoiceCatalog.isBlend(key))
 +            assertTrue("$key has no speaker row", KokoroDirectVoiceCatalog.speakerIdFor(key) >= 0)
 +        }
++    }
++}
+diff --git a/app/src/test/java/app/marmalade/tts/preprocessing/PronunciationFileTest.kt b/app/src/test/java/app/marmalade/tts/preprocessing/PronunciationFileTest.kt
+new file mode 100644
+index 0000000..5fc6fde
+--- /dev/null
++++ b/app/src/test/java/app/marmalade/tts/preprocessing/PronunciationFileTest.kt
+@@ -0,0 +1,83 @@
++package app.marmalade.tts.preprocessing
++
++import app.marmalade.tts.preprocessing.UserPronunciations.Entry
++import org.junit.Assert.assertEquals
++import org.junit.Test
++import org.junit.runner.RunWith
++import org.robolectric.RobolectricTestRunner
++import org.robolectric.annotation.Config
++
++/**
++ * Reading a pronunciation list from a file the user picked: both JSON shapes,
++ * the plain `word => replacement` list, and the empty replacement that removes
++ * a word.
++ *
++ * Robolectric because org.json is Android's, not the JDK's — same as
++ * [app.marmalade.tts.audio.EffectBlockJsonTest].
++ */
++@RunWith(RobolectricTestRunner::class)
++@Config(sdk = [34])
++class PronunciationFileTest {
++
++    @Test
++    fun `object map`() {
++        val json = """{"Hermione":"Her-my-oh-nee","Worcester":"Wuster","Chapter":""}"""
++        assertEquals(
++            listOf(
++                Entry("Hermione", "Her-my-oh-nee"),
++                Entry("Worcester", "Wuster"),
++                Entry("Chapter", ""),
++            ),
++            PronunciationFile.parse(json),
++        )
++    }
++
++    @Test
++    fun `array of objects, with alternative keys`() {
++        val json = """[{"word":"Hermione","replacement":"Her-my-oh-nee"},
++                       {"term":"Worcester","sayAs":"Wuster"}]"""
++        assertEquals(
++            listOf(Entry("Hermione", "Her-my-oh-nee"), Entry("Worcester", "Wuster")),
++            PronunciationFile.parse(json),
++        )
++    }
++
++    @Test
++    fun `array of pairs`() {
++        assertEquals(
++            listOf(Entry("Hermione", "Her-my-oh-nee"), Entry("Chapter", "")),
++            PronunciationFile.parse("""[["Hermione","Her-my-oh-nee"],["Chapter",""]]"""),
++        )
++    }
++
++    @Test
++    fun `plain text list falls through`() {
++        assertEquals(
++            listOf(Entry("Hermione", "Her-my-oh-nee"), Entry("Chapter", "")),
++            PronunciationFile.parse("Hermione => Her-my-oh-nee\nChapter =>"),
++        )
++    }
++
++    @Test
++    fun `junk yields no entries instead of throwing`() {
++        assertEquals(emptyList<Entry>(), PronunciationFile.parse("not json at all"))
++        assertEquals(emptyList<Entry>(), PronunciationFile.parse(""))
++        assertEquals(emptyList<Entry>(), PronunciationFile.parse("[{\"word\":\"\"}]"))
++    }
++
++    @Test
++    fun `import merges, replacing the same word and keeping order`() {
++        val existing = listOf(Entry("Hermione", "old"), Entry("St", "Saint"))
++        val imported = listOf(Entry("hermione", "Her-my-oh-nee"), Entry("Nguyen", "Win"))
++        assertEquals(
++            listOf(Entry("hermione", "Her-my-oh-nee"), Entry("St", "Saint"), Entry("Nguyen", "Win")),
++            UserPronunciations.merge(existing, imported),
++        )
++    }
++
++    @Test
++    fun `importing nothing changes nothing`() {
++        val existing = listOf(Entry("St", "Saint"))
++        assertEquals(existing, UserPronunciations.merge(existing, emptyList()))
 +    }
 +}
 diff --git a/app/src/test/java/app/marmalade/tts/preprocessing/UserPronunciationsTest.kt b/app/src/test/java/app/marmalade/tts/preprocessing/UserPronunciationsTest.kt
