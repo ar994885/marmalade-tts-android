@@ -19,10 +19,10 @@ index fdc4edf..7f1c13c 100644
      }
  }
 diff --git a/app/src/main/java/app/marmalade/tts/data/KokoroDirectVoiceCatalog.kt b/app/src/main/java/app/marmalade/tts/data/KokoroDirectVoiceCatalog.kt
-index e237f4b..9aa5dde 100644
+index e237f4b..e22cb5d 100644
 --- a/app/src/main/java/app/marmalade/tts/data/KokoroDirectVoiceCatalog.kt
 +++ b/app/src/main/java/app/marmalade/tts/data/KokoroDirectVoiceCatalog.kt
-@@ -113,6 +113,51 @@ object KokoroDirectVoiceCatalog {
+@@ -113,6 +113,62 @@ object KokoroDirectVoiceCatalog {
          seed("zm_yunyang"),
      ).mapIndexed { i, v -> v.copy(sortOrder = i) }
  
@@ -51,6 +51,17 @@ index e237f4b..9aa5dde 100644
 +        blends[voiceKey]?.map { (key, weight) -> key to weight }
 +
 +    /**
++     * The parent a blend borrows its generator statistics from: the heaviest one.
++     *
++     * Those tables are *fitted coefficients*, not averages — `var` is a linear
++     * model over pause fraction and length, and `a = scale / √(var + eps)`. Mixing
++     * two voices' coefficients can cancel `var` towards zero, which blows the gain
++     * up and renders full-scale static, so a blend takes one parent's table whole.
++     */
++    fun blendStatsParent(voiceKey: String): String? =
++        blends[voiceKey]?.maxByOrNull { it.value }?.key
++
++    /**
 +     * Blend entries for the picker. Deliberately NOT part of [voices]: that
 +     * list is the speaker table, and the app's contracts (and tests) depend on
 +     * "every offered voice has a `voices.bin` row whose index is its sortOrder".
@@ -75,57 +86,26 @@ index e237f4b..9aa5dde 100644
      val voices: List<VoiceMeta> = speakerVoices.filter { it.id !in retiredVoices }
  
 diff --git a/app/src/main/java/app/marmalade/tts/engine/kokoro/KokoroDirectEngine.kt b/app/src/main/java/app/marmalade/tts/engine/kokoro/KokoroDirectEngine.kt
-index d3f2dd1..c76d496 100644
+index d3f2dd1..1995700 100644
 --- a/app/src/main/java/app/marmalade/tts/engine/kokoro/KokoroDirectEngine.kt
 +++ b/app/src/main/java/app/marmalade/tts/engine/kokoro/KokoroDirectEngine.kt
-@@ -1412,6 +1412,9 @@ open class KokoroDirectEngine @Inject constructor(
+@@ -1412,7 +1412,14 @@ open class KokoroDirectEngine @Inject constructor(
       * missing file is a broken bundle, not a fallback. Caller holds [synthLock].
       */
      private fun genStatsModel(voiceKey: String): FloatArray {
-+        KokoroDirectVoiceCatalog.blendParts(voiceKey)?.let { parts ->
-+            return genStatsModels.getOrPut("blend:$voiceKey") { blendedGenStats(parts) }
+-        val key = genStatsKeyFor(voiceKey, genStatsVoiceKeys)
++        // A blend speaks with its dominant parent's statistics: those tables are
++        // fitted coefficients (see KokoroGenStats.normTable), and averaging them
++        // cancels the variance towards zero — an exploding gain, i.e. static.
++        val statsKey = KokoroDirectVoiceCatalog.blendStatsParent(voiceKey) ?: voiceKey
++        if (statsKey != voiceKey) {
++            Log.i(TAG, "blend '$voiceKey' uses '$statsKey' generator statistics")
 +        }
-         val key = genStatsKeyFor(voiceKey, genStatsVoiceKeys)
++        val key = genStatsKeyFor(statsKey, genStatsVoiceKeys)
          return genStatsModels.getOrPut(key) {
              // The streaming layout check ([hasStreamingLayout]) found every one of [genStatsVoiceKeys].
-@@ -1420,6 +1423,36 @@ open class KokoroDirectEngine @Inject constructor(
-         }
-     }
- 
-+    /**
-+     * A blended voice's generator statistics: the weighted mean of its parents'
-+     * `genstats/<key>.bin` tables, which is the closest thing to "the statistics
-+     * of a voice that was never rendered". A missing parent file is skipped; if
-+     * none is readable the first voice's table is used, as [genStatsKeyFor] does
-+     * for any unknown key.
-+     */
-+    private fun blendedGenStats(parts: List<Pair<String, Float>>): FloatArray {
-+        val total = parts.sumOf { it.second.toDouble() }.toFloat().takeIf { it > 0f } ?: 1f
-+        var acc: FloatArray? = null
-+        for ((parentKey, weight) in parts) {
-+            val file = File(engineDir, "$GENSTATS_DIR/$parentKey.bin")
-+            if (!file.isFile) {
-+                Log.w(TAG, "blend parent stats '$parentKey' missing — skipping")
-+                continue
-+            }
-+            val bytes = file.readBytes()
-+            val floats = FloatArray(bytes.size / 4).also {
-+                ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer().get(it)
-+            }
-+            val target = acc ?: FloatArray(floats.size).also { acc = it }
-+            if (target.size != floats.size) continue
-+            val scale = weight / total
-+            for (i in target.indices) target[i] += floats[i] * scale
-+        }
-+        // Nothing readable: behave like an unknown key and borrow the first voice's
-+        // table, which is what genStatsKeyFor does.
-+        return acc ?: genStatsModel(genStatsVoiceKeys.first())
-+    }
-+
-     private fun floatsOf(tensor: OnnxTensor): FloatArray =
-         tensor.floatBuffer.let { buf -> FloatArray(buf.remaining()).also { buf.get(it) } }
- 
-@@ -1524,8 +1557,9 @@ open class KokoroDirectEngine @Inject constructor(
+             val bytes = File(engineDir, "$GENSTATS_DIR/$key.bin").readBytes()
+@@ -1524,8 +1531,9 @@ open class KokoroDirectEngine @Inject constructor(
          speed: Float,
          styleRow: Int,
      ): Map<String, OnnxTensor> {
@@ -137,7 +117,7 @@ index d3f2dd1..c76d496 100644
              Log.w(TAG, "unknown voice '$voiceName' — falling back to speaker 0")
          }
          val resolvedSid = if (sid >= 0) sid else 0
-@@ -1533,7 +1567,11 @@ open class KokoroDirectEngine @Inject constructor(
+@@ -1533,7 +1541,11 @@ open class KokoroDirectEngine @Inject constructor(
          // Fill reusable scratch buffers directly — no intermediate FloatArray.
          val styleFloat = styleScratchFloat ?: error("style scratch missing")
          val speedFloat = speedScratchFloat ?: error("speed scratch missing")
@@ -150,7 +130,7 @@ index d3f2dd1..c76d496 100644
          speedFloat.clear()
          speedFloat.put(speed)
          speedFloat.rewind()
-@@ -1759,6 +1797,52 @@ open class KokoroDirectEngine @Inject constructor(
+@@ -1759,6 +1771,52 @@ open class KokoroDirectEngine @Inject constructor(
          scratch.rewind()
      }
  
@@ -203,7 +183,7 @@ index d3f2dd1..c76d496 100644
      /** Cast ORT's polymorphic output into a flat FloatArray. */
      private fun extractWaveform(value: Any?): FloatArray = when (value) {
          is FloatArray -> value
-@@ -1931,7 +2015,9 @@ open class KokoroDirectEngine @Inject constructor(
+@@ -1931,7 +1989,9 @@ open class KokoroDirectEngine @Inject constructor(
           * voices passes its own keys ([genStatsVoiceKeys]).
           */
          internal val CATALOG_VOICE_KEYS: List<String> =
@@ -216,10 +196,10 @@ index d3f2dd1..c76d496 100644
          internal fun hasStreamingLayout(dir: File, voiceKeys: List<String> = CATALOG_VOICE_KEYS): Boolean =
 diff --git a/app/src/test/java/app/marmalade/tts/data/KokoroBlendVoicesTest.kt b/app/src/test/java/app/marmalade/tts/data/KokoroBlendVoicesTest.kt
 new file mode 100644
-index 0000000..38a19e4
+index 0000000..b4b241d
 --- /dev/null
 +++ b/app/src/test/java/app/marmalade/tts/data/KokoroBlendVoicesTest.kt
-@@ -0,0 +1,88 @@
+@@ -0,0 +1,104 @@
 +package app.marmalade.tts.data
 +
 +import app.marmalade.tts.engine.kokoro.KokoroDirectEngine
@@ -287,6 +267,22 @@ index 0000000..38a19e4
 +                assertTrue("$key's weight for $parent must be > 0", weight > 0f)
 +            }
 +        }
++    }
++
++    /**
++     * The generator statistics are fitted coefficients, not averages: `var` is a
++     * linear model and the gain is `scale / sqrt(var + eps)`. Interpolating two
++     * voices' tables cancels the variance towards zero and the gain explodes —
++     * on device that is full-scale static, which is why a blend borrows the
++     * heaviest parent's table whole.
++     */
++    @Test
++    fun `a blend takes its statistics from the heaviest parent`() {
++        assertEquals("af_bella", KokoroDirectVoiceCatalog.blendStatsParent("af_mynicole"))
++        assertEquals("af_nicole", KokoroDirectVoiceCatalog.blendStatsParent("af_nicole_strong"))
++        assertEquals("af_nicole", KokoroDirectVoiceCatalog.blendStatsParent("af_nicole_medium"))
++        assertEquals("bf_emma", KokoroDirectVoiceCatalog.blendStatsParent("bf_ember"))
++        assertNull(KokoroDirectVoiceCatalog.blendStatsParent("af_bella"))
 +    }
 +
 +    @Test
