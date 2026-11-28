@@ -3,6 +3,10 @@ name: Build APK
 # Debug APK from the fdroid flavor — no signing secrets needed, installable
 # side by side with a store build. Runs the JVM tests first, including the
 # blend checks this fork adds.
+#
+# third_party/espeak-ng is a git submodule and the build compiles the espeak
+# data from it, so checkout must fetch submodules or
+# :app:generateEspeakData fails on missing dictsource/phsource/espeak-ng-data.
 on:
   workflow_dispatch:
 
@@ -12,6 +16,15 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+
+      - name: Check the espeak sources are there
+        run: |
+          test -d third_party/espeak-ng/dictsource
+          test -d third_party/espeak-ng/phsource
+          test -f third_party/espeak-ng/src/libespeak-ng/CMakeLists.txt
+          echo "espeak submodule present"
 
       - uses: actions/setup-java@v4
         with:
