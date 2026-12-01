@@ -1,0 +1,201 @@
+name: Build APK and release
+
+# One-click sideload release, no signing secrets needed.
+#
+# Actions -> "Build APK and release" -> Run workflow -> type a version
+# (e.g. 1.0.0). It builds the fdroid debug APK, creates the tag v<version>,
+# and publishes a GitHub Release with the APK and SHA256SUMS.txt attached.
+#
+# This is the unsigned path. Signed Play AAB / F-Droid APKs come from
+# release.yml, which needs the keystore secrets in docs/release/CI-SIGNING.md.
+#
+# The APK is debug-signed with application id app.marmalade.tts.debug, so it
+# installs side by side with a store build. The debug keystore is cached:
+# without that, every runner mints a fresh key and Android refuses to update
+# over a previous release with "App not installed".
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Version to release, without the leading v (e.g. 1.0.0 or 1.0.0-beta.1)'
+        required: true
+        type: string
+      prerelease:
+        description: 'Mark the GitHub Release as a pre-release'
+        required: false
+        type: boolean
+        default: false
+      run_tests:
+        description: 'Run unit tests before building'
+        required: false
+        type: boolean
+        default: true
+
+# One run per version; never cancel a release that is already publishing.
+concurrency:
+  group: build-and-release-${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: write # creating the tag and the Release
+
+    steps:
+      # third_party/espeak-ng is a git submodule and the build compiles the
+      # espeak data from it, so checkout must fetch submodules or
+      # :app:generateEspeakData fails on a missing dictsource/phsource tree.
+      - name: Check out the code and the espeak submodule
+        uses: actions/checkout@v4
+        with:
+          submodules: recursive
+          fetch-depth: 0
+
+      - name: Validate the version and check the tag is free
+        id: meta
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          VERSION="$(printf '%s' "$INPUT_VERSION" | tr -d '[:space:]')"
+          VERSION="${VERSION#v}"
+          if ! printf '%s' "$VERSION" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+            echo "::error::'$INPUT_VERSION' is not a version like 1.0.0 or 1.0.0-beta.1"
+            exit 1
+          fi
+          TAG="v$VERSION"
+          # The tag is created by the release step, so a failed build leaves
+          # none behind and this guard only stops a deliberate re-release.
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
+            echo "::error::tag $TAG already exists — bump the version instead of re-releasing it."
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Check the espeak sources are there
+        run: |
+          test -d third_party/espeak-ng/dictsource
+          test -d third_party/espeak-ng/phsource
+          test -f third_party/espeak-ng/src/libespeak-ng/CMakeLists.txt
+          echo "espeak submodule present"
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      # A stable signing key across releases, without any secret: the cache
+      # keeps the generated debug.keystore between runs. If GitHub evicts the
+      # cache, the next release is signed with a new key and users have to
+      # uninstall the old build before installing it.
+      - name: Reuse the debug signing key
+        uses: actions/cache@v4
+        with:
+          path: ~/.android/debug.keystore
+          key: android-debug-keystore-v1
+
+      # Two upstream tests are order-sensitive and flake on a loaded runner:
+      #   CatalogSeedGateTest       — shares one Robolectric SQLite file
+      #   EngineDetailViewModelTest — UncompletedCoroutinesError under load
+      # One retry keeps a flake from blocking a release; a real regression
+      # fails both times.
+      - name: Unit tests
+        if: ${{ inputs.run_tests }}
+        run: |
+          ./gradlew --no-daemon :app:testFdroidDebugUnitTest || {
+            echo "::warning::first test run failed — retrying once (known order-sensitive tests)"
+            ./gradlew --no-daemon :app:testFdroidDebugUnitTest
+          }
+
+      - name: Assemble the debug APK
+        run: ./gradlew --no-daemon :app:assembleFdroidDebug
+
+      - name: Stage the APK and the release notes
+        id: stage
+        env:
+          VERSION: ${{ steps.meta.outputs.version }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          mkdir -p release-artifacts
+
+          APKS=(app/build/outputs/apk/fdroid/debug/*.apk)
+          if [ ${#APKS[@]} -eq 0 ]; then
+            echo "::error::no APK found in app/build/outputs/apk/fdroid/debug/"
+            exit 1
+          elif [ ${#APKS[@]} -eq 1 ]; then
+            cp "${APKS[0]}" "release-artifacts/marmalade-tts-${VERSION}-debug.apk"
+          else
+            echo "::warning::${#APKS[@]} APKs found — attaching all of them"
+            i=0
+            for f in "${APKS[@]}"; do
+              i=$((i + 1))
+              cp "$f" "release-artifacts/marmalade-tts-${VERSION}-debug-${i}.apk"
+            done
+          fi
+          (cd release-artifacts && sha256sum ./*.apk > SHA256SUMS.txt)
+
+          # What the APK itself declares — the tag is only a label, and the
+          # version in build.gradle.kts is not bumped by this workflow.
+          VERSION_NAME="$(grep -m1 -E '^[[:space:]]*versionName[[:space:]]*=' app/build.gradle.kts | sed -E 's/.*"([^"]+)".*/\1/')"
+          VERSION_CODE="$(grep -m1 -E '^[[:space:]]*versionCode[[:space:]]*=' app/build.gradle.kts | sed -E 's/[^0-9]*([0-9]+).*/\1/')"
+          if [ "$VERSION_NAME" != "$VERSION" ]; then
+            echo "::warning::releasing $VERSION, but app/build.gradle.kts declares versionName $VERSION_NAME"
+          fi
+
+          SHA="$(cd release-artifacts && sha256sum marmalade-tts-"${VERSION}"-debug.apk 2>/dev/null | cut -d' ' -f1 || true)"
+          {
+            echo "Debug build of Marmalade TTS, ready to sideload."
+            echo
+            echo "### Install"
+            echo
+            echo "1. Download \`marmalade-tts-${VERSION}-debug.apk\` below."
+            echo "2. Allow installs from your browser or file manager when Android asks."
+            echo "3. It installs alongside a store build — the debug APK uses application id \`app.marmalade.tts.debug\`."
+            echo
+            echo "### This build"
+            echo
+            echo "- versionName \`${VERSION_NAME}\`, versionCode \`${VERSION_CODE}\` (declared in \`app/build.gradle.kts\`)"
+            echo "- commit ${GITHUB_SHA}"
+            echo "- built by [workflow run ${GITHUB_RUN_NUMBER}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})"
+            if [ -n "${SHA:-}" ]; then
+              echo "- SHA-256 \`${SHA}\` (also listed in SHA256SUMS.txt)"
+            fi
+            echo
+            echo "Debug-signed for sideloading. Signed Play and F-Droid builds come from the Release workflow."
+          } > release-artifacts/RELEASE-NOTES.md
+
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Publish the GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.stage.outputs.tag }}
+          name: Marmalade TTS ${{ steps.stage.outputs.version }} (debug)
+          body_path: release-artifacts/RELEASE-NOTES.md
+          prerelease: ${{ inputs.prerelease }}
+          fail_on_unmatched_files: true
+          files: |
+            release-artifacts/*.apk
+            release-artifacts/SHA256SUMS.txt
+
+      - name: Write the run summary
+        env:
+          VERSION: ${{ steps.stage.outputs.version }}
+          TAG: ${{ steps.stage.outputs.tag }}
+        run: |
+          {
+            echo "## Released $TAG"
+            echo
+            echo "APK: \`marmalade-tts-$VERSION-debug.apk\`"
+            echo
+            echo "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/tag/$TAG"
+          } >> "$GITHUB_STEP_SUMMARY"
