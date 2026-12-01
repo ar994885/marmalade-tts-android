@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.CenterAlignedTopAppBar
@@ -46,6 +47,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.marmalade.tts.R
 import app.marmalade.tts.data.CloudApiVoiceCatalog
+import app.marmalade.tts.data.KokoroDirectVoiceCatalog
 import app.marmalade.tts.data.LatencyBucket
 import app.marmalade.tts.data.VitsVoiceCatalog
 import app.marmalade.tts.data.db.VoiceMeta
@@ -113,6 +115,7 @@ private val ScreenGutter = 16.dp
 fun VoicePickerScreen(
     onBack: () -> Unit,
     onVoiceSelected: () -> Unit,
+    onCreateBlend: () -> Unit,
     viewModel: VoicePickerViewModel = hiltViewModel(),
 ) {
     val tree by viewModel.voiceTree.collectAsStateWithLifecycle()
@@ -199,6 +202,20 @@ fun VoicePickerScreen(
                             imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                             contentDescription = stringResource(R.string.voices_back),
                         )
+                    }
+                },
+                actions = {
+                    // Blends are Kokoro voices, so the create action only makes
+                    // sense where Kokoro is in scope: the all-engines picker, or
+                    // Kokoro's own engine-scoped list. Hiding it elsewhere keeps
+                    // a Kitten-only list from offering a Kokoro-only action.
+                    if (engineFilter == null || engineFilter == KokoroDirectVoiceCatalog.ENGINE) {
+                        IconButton(onClick = onCreateBlend) {
+                            Icon(
+                                imageVector = Icons.Filled.Add,
+                                contentDescription = stringResource(R.string.voices_new_blend),
+                            )
+                        }
                     }
                 },
             )

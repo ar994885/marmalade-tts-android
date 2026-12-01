@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Blend editor: building a Kokoro voice out of two to four speakers -->
+    <string name="blend_title_new">New blended voice</string>
+    <string name="blend_title_edit">Edit blended voice</string>
+    <string name="blend_back">Back</string>
+    <string name="blend_save">Save</string>
+    <string name="blend_cancel">Cancel</string>
+
+    <string name="blend_name">Name</string>
+    <string name="blend_name_error">Give the blend a name</string>
+
+    <string name="blend_parents">Voices</string>
+    <string name="blend_parents_help">Mix two to four Kokoro voices. The heaviest voice decides the blend\'s language and pronunciation.</string>
+    <string name="blend_add_parent">Add voice</string>
+    <string name="blend_remove_parent">Remove %1$s</string>
+    <string name="blend_change_voice">Tap to change voice</string>
+    <string name="blend_pick_voice">Choose a voice</string>
+    <string name="blend_weight">Weight</string>
+    <string name="blend_weight_value">%1$d%%</string>
+
+    <string name="blend_preview">Preview</string>
+    <string name="blend_stop">Stop</string>
+    <string name="blend_preview_text">This is how your blended voice sounds.</string>
+
+    <string name="blend_delete">Delete blend</string>
+    <string name="blend_delete_title">Delete \"%1$s\"?</string>
+    <string name="blend_delete_message">Any alias or app route using it moves to the default voice.</string>
+    <string name="blend_delete_confirm">Delete</string>
+
+    <string name="blend_saved_blends">Your blends</string>
+
+    <!-- Save errors, one per BlendSpec.Error -->
+    <string name="blend_error_too_few">Pick at least two voices</string>
+    <string name="blend_error_too_many">A blend can mix at most four voices</string>
+    <string name="blend_error_duplicate">Each voice can appear once</string>
+    <string name="blend_error_not_speaker">That voice can\'t be mixed</string>
+    <string name="blend_error_blend_parent">Pick a plain voice, not another blend</string>
+    <string name="blend_error_bad_weight">Every weight must be above zero</string>
+
+    <!-- Entry point on the voice picker -->
+    <string name="voices_new_blend">New blended voice</string>
+</resources>

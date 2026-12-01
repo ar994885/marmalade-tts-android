@@ -8,6 +8,7 @@ import app.marmalade.tts.engine.BuildTypeEngines
 import app.marmalade.tts.data.VitsVoiceCatalog
 import app.marmalade.tts.data.PocketVoiceCatalog
 import app.marmalade.tts.data.KittenDirectVoiceCatalog
+import app.marmalade.tts.data.BlendSpec
 import app.marmalade.tts.data.KokoroDirectVoiceCatalog
 import app.marmalade.tts.data.KokoroGermanVoiceCatalog
 import app.marmalade.tts.data.BuiltinEffects
@@ -106,6 +107,9 @@ class MarmaladeTtsApplication : Application() {
 
     @Inject
     lateinit var effectDao: Provider<EffectDao>
+
+    @Inject
+    lateinit var voiceBlends: Provider<app.marmalade.tts.data.VoiceBlendRepository>
 
     @Inject
     lateinit var keepalive: Provider<KeepaliveCoordinator>
@@ -214,6 +218,44 @@ class MarmaladeTtsApplication : Application() {
             // also purges the CATALOG_VERSION-25 static seed's stale
             // 2-part-id rows on upgrade.
             cloudProviders.get().sync()
+        }
+
+        // User-created Kokoro blends (schema v14). The definitions live in
+        // their own table and the engine resolves them through a registry, so
+        // this one collector keeps all three views in step: the registry the
+        // engine reads weights from, the `voice_meta` rows the picker and the
+        // Android TTS voice enumeration list, and the table itself.
+        //
+        // It must run on every start, not once: the registry is in-memory, so
+        // a cold start rebuilds it here before any synth can ask for a blend.
+        applicationScope.launch {
+            val dao = voiceDao.get()
+            voiceBlends.get().all.collect { rows ->
+                // A row whose spec won't decode has no usable parents; it must
+                // not reach the engine, because a blend with no weights would
+                // ask for a `genstats/` file that doesn't exist. Such a row is
+                // dropped from both the registry and the picker instead.
+                val usable = rows
+                    .map { it to BlendSpec.decode(it.partsSpec) }
+                    .filter { (_, parts) -> parts.size >= BlendSpec.MIN_PARENTS }
+                val previous = KokoroDirectVoiceCatalog.userBlendKeys()
+                val current = usable.map { (row, _) -> row.voiceKey }.toSet()
+
+                // Registry first: [voiceMetaFor] resolves a blend's language
+                // and gender through its dominant parent, which needs the
+                // weights registered.
+                KokoroDirectVoiceCatalog.setUserBlends(
+                    usable.associate { (row, parts) -> row.voiceKey to parts.toMap() },
+                )
+                dao.upsertAll(usable.map { (row, _) -> KokoroDirectVoiceCatalog.voiceMetaFor(row) })
+
+                // Drop picker rows for blends that are gone. Only `my_` keys
+                // are ever candidates, so speakers, shipped presets and cloud
+                // voices can't be touched.
+                for (gone in previous - current) {
+                    dao.deleteById(KokoroDirectVoiceCatalog.voiceId(gone))
+                }
+            }
         }
     }
 

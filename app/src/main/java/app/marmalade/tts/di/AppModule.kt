@@ -11,6 +11,7 @@ import app.marmalade.tts.audio.SpeechPlayer
 import app.marmalade.tts.audio.Synthesizer
 import app.marmalade.tts.data.db.AppAliasMappingDao
 import app.marmalade.tts.data.db.EffectDao
+import app.marmalade.tts.data.db.MIGRATION_13_14
 import app.marmalade.tts.data.db.MIGRATION_2_3
 import app.marmalade.tts.data.db.MIGRATION_3_4
 import app.marmalade.tts.data.db.MIGRATION_4_5
@@ -23,6 +24,7 @@ import app.marmalade.tts.data.db.MIGRATION_11_12
 import app.marmalade.tts.data.db.MIGRATION_12_13
 import app.marmalade.tts.data.db.MarmaladeDb
 import app.marmalade.tts.data.db.VoiceAliasDao
+import app.marmalade.tts.data.db.VoiceBlendDao
 import app.marmalade.tts.data.db.VoiceMetaDao
 import app.marmalade.tts.engine.EngineRegistry
 import app.marmalade.tts.data.cloud.CloudJsonHttp
@@ -86,7 +88,7 @@ object AppModule {
             // MIGRATION_3_4 (additive CREATE TABLE only — no other tables
             // touched). Fallback stays as a belt-and-braces option for any
             // future hash drift.
-            .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13)
+            .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
             // v10 re-keyed voice_alias from its display name to a UUID and
             // repointed every reference at it. A migration for that is four
             // statements of correlated-subquery SQL whose failure mode is
@@ -109,6 +111,10 @@ object AppModule {
     @Provides
     @Singleton
     fun provideEffectDao(db: MarmaladeDb): EffectDao = db.effectDao()
+
+    @Provides
+    @Singleton
+    fun provideVoiceBlendDao(db: MarmaladeDb): VoiceBlendDao = db.voiceBlendDao()
 
     @Provides
     @Singleton

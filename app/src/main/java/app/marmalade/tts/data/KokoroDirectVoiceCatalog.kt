@@ -1,5 +1,6 @@
 package app.marmalade.tts.data
 
+import app.marmalade.tts.data.db.VoiceBlend
 import app.marmalade.tts.data.db.VoiceMeta
 
 /**
@@ -130,12 +131,61 @@ object KokoroDirectVoiceCatalog {
         "af_bellaclone" to mapOf("af_bella" to 1.0f),
     )
 
+    /**
+     * Blends the user created in the app, keyed like [blends] and resolved the
+     * same way. Kept out of the two static maps above because they are
+     * `val`s built at class-load time and this one changes at runtime: the
+     * application-scoped collector in [app.marmalade.tts.MarmaladeTtsApplication]
+     * replaces it whenever the `voice_blend` table changes.
+     *
+     * `@Volatile` because synthesis reads it on the service thread while the
+     * collector writes it on IO — the reference swap is atomic, so a reader
+     * sees either the whole old map or the whole new one.
+     */
+    @Volatile
+    private var userBlends: Map<String, Map<String, Float>> = emptyMap()
+
+    /**
+     * The one blend the editor is auditioning, not saved yet. Separate from
+     * [userBlends] so the collector's next emission can't wipe a draft the
+     * user is still adjusting.
+     */
+    @Volatile
+    private var draftBlend: Pair<String, Map<String, Float>>? = null
+
+    /** Replace the user-created blend set. Called by the `voice_blend` collector. */
+    fun setUserBlends(blends: Map<String, Map<String, Float>>) {
+        userBlends = blends
+    }
+
+    /** Keys of the user-created blends currently known. */
+    fun userBlendKeys(): Set<String> = userBlends.keys
+
+    /** Register [parts] under [voiceKey] for an audition; see [clearDraftBlend]. */
+    fun setDraftBlend(voiceKey: String, parts: List<Pair<String, Float>>) {
+        draftBlend = voiceKey to parts.toMap()
+    }
+
+    /** Drop the auditioned blend. Never touches saved ones. */
+    fun clearDraftBlend() {
+        draftBlend = null
+    }
+
+    /**
+     * A blend's weights, whichever kind it is: a shipped preset, a user blend,
+     * or the editor's unsaved draft. Null for a plain speaker — the engine uses
+     * that to tell the two paths apart.
+     */
+    private fun partsOf(voiceKey: String): Map<String, Float>? =
+        blends[voiceKey] ?: userBlends[voiceKey]
+            ?: draftBlend?.takeIf { it.first == voiceKey }?.second
+
     /** Whether [voiceKey] is a blend rather than a speaker in `voices.bin`. */
-    fun isBlend(voiceKey: String): Boolean = blends.containsKey(voiceKey)
+    fun isBlend(voiceKey: String): Boolean = partsOf(voiceKey) != null
 
     /** Parent keys of a blend with their weights, or null when it is not one. */
     fun blendParts(voiceKey: String): List<Pair<String, Float>>? =
-        blends[voiceKey]?.map { (key, weight) -> key to weight }
+        partsOf(voiceKey)?.map { (key, weight) -> key to weight }
 
     /**
      * The parent a blend borrows its generator statistics from: the heaviest one.
@@ -147,7 +197,43 @@ object KokoroDirectVoiceCatalog {
      * table whole.
      */
     fun blendStatsParent(voiceKey: String): String? =
-        blends[voiceKey]?.maxByOrNull { it.value }?.key
+        partsOf(voiceKey)?.maxByOrNull { it.value }?.key
+
+    /**
+     * The speaker a voice's language, espeak voice and gender come from: a
+     * blend's heaviest parent (the same one it takes generator statistics
+     * from, so a blend never mixes "sounds like Nicole" with "phonemized as
+     * Hindi"), or the voice itself when it is a plain speaker.
+     */
+    private fun speakerKeyFor(voiceKey: String): String =
+        blendStatsParent(voiceKey) ?: voiceKey
+
+    /**
+     * Where a user blend's `sortOrder` starts: after every speaker and every
+     * shipped preset, so the picker lists blends last. [existingCount] keeps
+     * two blends created in the same session from sharing a position.
+     */
+    fun nextUserBlendSortOrder(existingCount: Int): Int =
+        speakerVoices.size + blends.size + existingCount
+
+    /**
+     * The picker row for a user-created blend, built from its stored definition.
+     *
+     * [VoiceBlend.name] becomes the display name verbatim (no flag emoji — the
+     * user named it), while language and gender come from the dominant parent
+     * through [languageFor] / [genderFor], so a `af_bella` + `hf_alpha` blend
+     * declared as 70/30 is an English voice phonemized as English.
+     */
+    fun voiceMetaFor(blend: VoiceBlend): VoiceMeta = VoiceMeta(
+        id = voiceId(blend.voiceKey),
+        engine = ENGINE,
+        displayName = blend.name,
+        languageCode = languageFor(blend.voiceKey) ?: "en-US",
+        sampleRate = SAMPLE_RATE,
+        gender = genderFor(blend.voiceKey),
+        isInstalled = false,
+        sortOrder = blend.sortOrder,
+    )
 
     /**
      * Blend entries for the picker. Deliberately NOT part of [voices]: that list
@@ -224,17 +310,21 @@ object KokoroDirectVoiceCatalog {
             .replaceFirstChar { it.uppercase() }
 
     /** Gender derivation from Kokoro voice-key second character (`f` / `m`). */
-    fun genderFor(voiceKey: String): String? = when {
-        voiceKey.length < 2 -> null
-        voiceKey[1] == 'f' -> "female"
-        voiceKey[1] == 'm' -> "male"
-        else -> null
+    fun genderFor(voiceKey: String): String? {
+        val key = speakerKeyFor(voiceKey)
+        return when {
+            key.length < 2 -> null
+            key[1] == 'f' -> "female"
+            key[1] == 'm' -> "male"
+            else -> null
+        }
     }
 
     /** Natural BCP-47 language from Kokoro voice-key first character. */
     fun languageFor(voiceKey: String): String? {
-        if (voiceKey.isEmpty()) return null
-        return when (voiceKey[0]) {
+        val key = speakerKeyFor(voiceKey)
+        if (key.isEmpty()) return null
+        return when (key[0]) {
             'a' -> "en-US"
             'b' -> "en-GB"
             'e' -> "es-ES"
@@ -263,8 +353,9 @@ object KokoroDirectVoiceCatalog {
      * loanwords, numbers), where en-us is the right reading.
      */
     fun espeakVoiceFor(voiceKey: String): String {
-        if (voiceKey.isEmpty()) return "en-us"
-        return when (voiceKey[0]) {
+        val key = speakerKeyFor(voiceKey)
+        if (key.isEmpty()) return "en-us"
+        return when (key[0]) {
             'a' -> "en-us"
             'b' -> "en-gb"
             'e' -> "es"

@@ -54,6 +54,8 @@ import app.marmalade.tts.ui.reader.ReaderViewModel
 import app.marmalade.tts.ui.screen.AdvancedSettingsScreen
 import app.marmalade.tts.ui.screen.AliasScreen
 import app.marmalade.tts.ui.screen.BenchmarkScreen
+import app.marmalade.tts.ui.screen.BlendEditorScreen
+import app.marmalade.tts.ui.screen.BlendEditorViewModel
 import app.marmalade.tts.ui.screen.EffectEditorScreen
 import app.marmalade.tts.ui.screen.EffectEditorViewModel
 import app.marmalade.tts.ui.screen.EffectsScreen
@@ -159,6 +161,23 @@ object Routes {
     /** Duplicate any effect into a new one (the editor mints a fresh id on save). */
     fun effectEditorDuplicate(id: String): String =
         "$EffectEditor?dupeId=${Uri.encode(id)}"
+
+    /**
+     * Blend editor — build a Kokoro voice out of two to four speakers. Reached
+     * from the voice picker's create action, or from "Your blends" inside the
+     * editor itself (which reopens the same route with the key set).
+     *
+     * The blend key is a **query** arg: the editor opens with no key at all for
+     * a new blend, and one route for both keeps the nav graph flat.
+     */
+    const val BlendEditor = "blend_editor"
+
+    /** Blank-create route. */
+    fun blendEditorCreate(): String = BlendEditor
+
+    /** Edit an existing blend; the key survives a rename. */
+    fun blendEditorEdit(voiceKey: String): String =
+        "$BlendEditor?${BlendEditorViewModel.ARG_EDIT_KEY}=${Uri.encode(voiceKey)}"
 
     /** Detail screen for one engine. Use [engineDetail] to build the concrete route. */
     const val EngineDetail = "engine"
@@ -375,6 +394,8 @@ fun AppRoot(
         // ("effect_editor?editId={editId}&dupeId={dupeId}"), so match the
         // family by prefix rather than exact string.
         currentRoute?.startsWith(Routes.EffectEditor) != true &&
+        // Same reason: the blend editor's template carries ?editKey=.
+        currentRoute?.startsWith(Routes.BlendEditor) != true &&
         // Same reason: the reader's route template carries ?url=&text=.
         currentRoute?.startsWith(Routes.Reader) != true
 
@@ -506,6 +527,22 @@ fun AppRoot(
                 VoicePickerScreen(
                     onBack = { navController.popBackStack() },
                     onVoiceSelected = { navController.popBackStack() },
+                    onCreateBlend = { navController.navigate(Routes.blendEditorCreate()) },
+                )
+            }
+            composable(
+                route = "${Routes.BlendEditor}?${BlendEditorViewModel.ARG_EDIT_KEY}={${BlendEditorViewModel.ARG_EDIT_KEY}}",
+                arguments = listOf(
+                    navArgument(BlendEditorViewModel.ARG_EDIT_KEY) {
+                        type = NavType.StringType
+                        nullable = true
+                        defaultValue = null
+                    },
+                ),
+            ) {
+                BlendEditorScreen(
+                    onBack = { navController.popBackStack() },
+                    onEditBlend = { key -> navController.navigate(Routes.blendEditorEdit(key)) },
                 )
             }
             composable(Routes.Engines) {

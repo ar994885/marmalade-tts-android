@@ -40,13 +40,26 @@ import androidx.sqlite.db.SupportSQLiteDatabase
  * - v11: [MIGRATION_10_11] adds `voice_meta.sortOrder`.
  * - v12: [MIGRATION_11_12] adds `voice_alias.expressiveness`.
  * - v13: [MIGRATION_12_13] adds `voice_alias.sentencePauseMs`.
+ * - v14: [MIGRATION_13_14] adds the `voice_blend` table for user-created
+ *       Kokoro blends (weighted mixes of existing speakers). Additive
+ *       CREATE TABLE only — aliases, routes and every other table survive.
+ *       The rows are read by the startup collector in
+ *       [app.marmalade.tts.MarmaladeTtsApplication], which feeds
+ *       [app.marmalade.tts.data.KokoroDirectVoiceCatalog] and mirrors each
+ *       blend into `voice_meta` for the picker.
  *
  * Schemas are exported under `app/schemas/` so future versions can write
  * migrations against the v4 hash without guesswork.
  */
 @Database(
-    entities = [VoiceMeta::class, VoiceAlias::class, AppAliasMapping::class, Effect::class],
-    version = 13,
+    entities = [
+        VoiceMeta::class,
+        VoiceAlias::class,
+        AppAliasMapping::class,
+        Effect::class,
+        VoiceBlend::class,
+    ],
+    version = 14,
     exportSchema = true,
 )
 abstract class MarmaladeDb : RoomDatabase() {
@@ -54,6 +67,7 @@ abstract class MarmaladeDb : RoomDatabase() {
     abstract fun voiceAliasDao(): VoiceAliasDao
     abstract fun appAliasMappingDao(): AppAliasMappingDao
     abstract fun effectDao(): EffectDao
+    abstract fun voiceBlendDao(): VoiceBlendDao
 }
 
 /**
@@ -236,5 +250,29 @@ val MIGRATION_11_12: Migration = object : Migration(11, 12) {
 val MIGRATION_12_13: Migration = object : Migration(12, 13) {
     override fun migrate(db: SupportSQLiteDatabase) {
         db.execSQL("ALTER TABLE `voice_alias` ADD COLUMN `sentencePauseMs` INTEGER NOT NULL DEFAULT 0")
+    }
+}
+
+/**
+ * v13 → v14: adds the `voice_blend` table (user-created Kokoro blends).
+ * Additive CREATE TABLE only, so every existing alias, per-app route and
+ * selection survives the upgrade; the table starts empty and the user creates
+ * blends from the voice picker. Covered by `Migration13To14Test`.
+ *
+ * The CREATE TABLE statement is kept literally in sync with the exported
+ * schema at `app/schemas/.../14.json` — any change to [VoiceBlend] must update
+ * both.
+ */
+val MIGRATION_13_14: Migration = object : Migration(13, 14) {
+    override fun migrate(db: SupportSQLiteDatabase) {
+        db.execSQL(
+            "CREATE TABLE IF NOT EXISTS `voice_blend` (" +
+                "`voiceKey` TEXT NOT NULL, " +
+                "`name` TEXT NOT NULL, " +
+                "`partsSpec` TEXT NOT NULL, " +
+                "`sortOrder` INTEGER NOT NULL, " +
+                "`createdAt` INTEGER NOT NULL, " +
+                "PRIMARY KEY(`voiceKey`))"
+        )
     }
 }
