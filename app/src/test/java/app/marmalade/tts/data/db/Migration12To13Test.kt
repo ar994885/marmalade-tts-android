@@ -75,7 +75,9 @@ class Migration12To13Test {
 
     private fun openV13(): MarmaladeDb =
         Room.databaseBuilder(context, MarmaladeDb::class.java, DB_NAME)
-            .addMigrations(MIGRATION_12_13)
+            // 13→14 as well: Room validates against the v14 entities, and a
+            // chain that stops at 13 is an incomplete path.
+            .addMigrations(MIGRATION_12_13, MIGRATION_13_14)
             .allowMainThreadQueries()
             .build()
 

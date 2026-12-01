@@ -38,6 +38,56 @@ object KokoroDirectVoiceCatalog {
      */
     val retiredVoices: Map<String, String> = mapOf(voiceId("af_sky") to voiceId("af_heart"))
 
+    // ------------------------------------------------------------------
+    // Blend tables — declared BEFORE `speakerVoices` on purpose.
+    //
+    // `speakerVoices` initializes by calling `seed()`, which asks
+    // `languageFor`/`genderFor` for each voice. Those resolve a voice's
+    // language through `speakerKeyFor` → `blendStatsParent` → `partsOf`,
+    // which reads the maps below. Declared after `speakerVoices`, they
+    // would still be null while it initializes, and the object's
+    // initializer would throw ExceptionInInitializerError — taking every
+    // voice lookup in the app down with it.
+    // ------------------------------------------------------------------
+    /**
+     * Blended voices: weights over existing speaker keys, normalised when used.
+     * `af_mynicole` is Kokoro's own `0.3 * af_nicole + 0.7 * af_bella`, the same
+     * arithmetic the desktop tooling allows with `.pt` files — applied here to
+     * the `voices.bin` style rows instead of to tensors on disk.
+     */
+    val blends: Map<String, Map<String, Float>> = mapOf(
+        "af_mynicole" to mapOf("af_nicole" to 0.3f, "af_bella" to 0.7f),
+        "af_nicole_strong" to mapOf("af_nicole" to 0.7f, "af_bella" to 0.3f),
+        "af_nicole_medium" to mapOf("af_nicole" to 0.5f, "af_bella" to 0.5f),
+        "bf_ember" to mapOf("bf_emma" to 0.5f, "bf_alice" to 0.5f),
+        // Diagnostic: one parent at full weight, so it must sound exactly like
+        // `af_bella`. If it does, the blend path works; if it is static too, the
+        // path itself is wrong and mixing at runtime is not the way.
+        "af_bellaclone" to mapOf("af_bella" to 1.0f),
+    )
+
+    /**
+     * Blends the user created in the app, keyed like [blends] and resolved the
+     * same way. Kept separate from [blends] because that one is a `val`
+     * built at class-load time and this one changes at runtime: the
+     * application-scoped collector in [app.marmalade.tts.MarmaladeTtsApplication]
+     * replaces it whenever the `voice_blend` table changes.
+     *
+     * `@Volatile` because synthesis reads it on the service thread while the
+     * collector writes it on IO — the reference swap is atomic, so a reader
+     * sees either the whole old map or the whole new one.
+     */
+    @Volatile
+    private var userBlends: Map<String, Map<String, Float>> = emptyMap()
+
+    /**
+     * The one blend the editor is auditioning, not saved yet. Separate from
+     * [userBlends] so the collector's next emission can't wipe a draft the
+     * user is still adjusting.
+     */
+    @Volatile
+    private var draftBlend: Pair<String, Map<String, Float>>? = null
+
     /**
      * All 53 Kokoro v1.0 voices, in the exact order Sherpa-ONNX's
      * `voices.bin` packs them (see `scripts/kokoro/v1.0/generate_voices_bin.py`
@@ -113,45 +163,6 @@ object KokoroDirectVoiceCatalog {
         seed("zm_yunxia"),
         seed("zm_yunyang"),
     ).mapIndexed { i, v -> v.copy(sortOrder = i) }
-
-    /**
-     * Blended voices: weights over existing speaker keys, normalised when used.
-     * `af_mynicole` is Kokoro's own `0.3 * af_nicole + 0.7 * af_bella`, the same
-     * arithmetic the desktop tooling allows with `.pt` files — applied here to
-     * the `voices.bin` style rows instead of to tensors on disk.
-     */
-    val blends: Map<String, Map<String, Float>> = mapOf(
-        "af_mynicole" to mapOf("af_nicole" to 0.3f, "af_bella" to 0.7f),
-        "af_nicole_strong" to mapOf("af_nicole" to 0.7f, "af_bella" to 0.3f),
-        "af_nicole_medium" to mapOf("af_nicole" to 0.5f, "af_bella" to 0.5f),
-        "bf_ember" to mapOf("bf_emma" to 0.5f, "bf_alice" to 0.5f),
-        // Diagnostic: one parent at full weight, so it must sound exactly like
-        // `af_bella`. If it does, the blend path works; if it is static too, the
-        // path itself is wrong and mixing at runtime is not the way.
-        "af_bellaclone" to mapOf("af_bella" to 1.0f),
-    )
-
-    /**
-     * Blends the user created in the app, keyed like [blends] and resolved the
-     * same way. Kept out of the two static maps above because they are
-     * `val`s built at class-load time and this one changes at runtime: the
-     * application-scoped collector in [app.marmalade.tts.MarmaladeTtsApplication]
-     * replaces it whenever the `voice_blend` table changes.
-     *
-     * `@Volatile` because synthesis reads it on the service thread while the
-     * collector writes it on IO — the reference swap is atomic, so a reader
-     * sees either the whole old map or the whole new one.
-     */
-    @Volatile
-    private var userBlends: Map<String, Map<String, Float>> = emptyMap()
-
-    /**
-     * The one blend the editor is auditioning, not saved yet. Separate from
-     * [userBlends] so the collector's next emission can't wipe a draft the
-     * user is still adjusting.
-     */
-    @Volatile
-    private var draftBlend: Pair<String, Map<String, Float>>? = null
 
     /** Replace the user-created blend set. Called by the `voice_blend` collector. */
     fun setUserBlends(blends: Map<String, Map<String, Float>>) {

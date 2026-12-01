@@ -77,7 +77,10 @@ class Migration11To12Test {
     private fun openV12(): MarmaladeDb =
         Room.databaseBuilder(context, MarmaladeDb::class.java, DB_NAME)
             // The chain on to the current version: Room opens at the latest.
-            .addMigrations(MIGRATION_11_12, MIGRATION_12_13)
+            // The chain has to reach the CURRENT version, not just this
+            // test's step: Room validates the final schema against the v14
+            // entities, so a v11 file opened with only 11→12 would fail here.
+            .addMigrations(MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
             .allowMainThreadQueries()
             .build()
 

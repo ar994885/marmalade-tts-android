@@ -31,8 +31,15 @@ object BlendSpec {
      */
     const val KEY_PREFIX = "my_"
 
-    /** Key used by the editor for the not-yet-saved blend it previews. */
-    const val PREVIEW_KEY = "my_preview"
+    /**
+     * Key used by the editor for the not-yet-saved blend it previews.
+     *
+     * The double underscore is deliberate: [keyFor] builds `my_` + a slug that
+     * never contains `__`, so no blend a user can name will ever collide with
+     * this. With a single underscore, a blend called "Preview" would mint
+     * `my_preview` and the saved blend would shadow every audition.
+     */
+    const val PREVIEW_KEY = "my__preview"
 
     private const val PAIR_SEP = '|'
     private const val KEY_SEP = ':'
