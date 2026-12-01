@@ -1,1093 +1,1147 @@
 diff --git a/app/src/main/java/app/marmalade/tts/MarmaladeTtsApplication.kt b/app/src/main/java/app/marmalade/tts/MarmaladeTtsApplication.kt
-index fdc4edf..7f1c13c 100644
+index 7f1c13c..b9f35db 100644
 --- a/app/src/main/java/app/marmalade/tts/MarmaladeTtsApplication.kt
 +++ b/app/src/main/java/app/marmalade/tts/MarmaladeTtsApplication.kt
-@@ -178,6 +178,7 @@ class MarmaladeTtsApplication : Application() {
-                 // flipping from "en-US" to "ja-JP" in the multi-lang
-                 // expansion) without ever wiping the table.
-                 dao.upsertAll(KokoroDirectVoiceCatalog.voices)
-+                dao.upsertAll(KokoroDirectVoiceCatalog.blendVoices)
-                 dao.upsertAll(KokoroGermanVoiceCatalog.voices)
-                 dao.upsertAll(KittenDirectVoiceCatalog.voices)
-                 dao.upsertAll(PocketVoiceCatalog.voices)
-@@ -434,6 +435,6 @@ class MarmaladeTtsApplication : Application() {
-          *    and system-TTS clients keep working; an installed pack's row is
-          *    this same catalog row, so it is renamed too.
-          */
--        const val CATALOG_VERSION: Int = 42
-+        const val CATALOG_VERSION: Int = 43
-     }
- }
-diff --git a/app/src/main/java/app/marmalade/tts/data/KokoroDirectVoiceCatalog.kt b/app/src/main/java/app/marmalade/tts/data/KokoroDirectVoiceCatalog.kt
-index e237f4b..f721a8a 100644
---- a/app/src/main/java/app/marmalade/tts/data/KokoroDirectVoiceCatalog.kt
-+++ b/app/src/main/java/app/marmalade/tts/data/KokoroDirectVoiceCatalog.kt
-@@ -113,6 +113,63 @@ object KokoroDirectVoiceCatalog {
-         seed("zm_yunyang"),
-     ).mapIndexed { i, v -> v.copy(sortOrder = i) }
+@@ -8,6 +8,7 @@ import app.marmalade.tts.engine.BuildTypeEngines
+ import app.marmalade.tts.data.VitsVoiceCatalog
+ import app.marmalade.tts.data.PocketVoiceCatalog
+ import app.marmalade.tts.data.KittenDirectVoiceCatalog
++import app.marmalade.tts.data.BlendSpec
+ import app.marmalade.tts.data.KokoroDirectVoiceCatalog
+ import app.marmalade.tts.data.KokoroGermanVoiceCatalog
+ import app.marmalade.tts.data.BuiltinEffects
+@@ -107,6 +108,9 @@ class MarmaladeTtsApplication : Application() {
+     @Inject
+     lateinit var effectDao: Provider<EffectDao>
  
-+    /**
-+     * Blended voices: weights over existing speaker keys, normalised when used.
-+     * `af_mynicole` is Kokoro's own `0.3 * af_nicole + 0.7 * af_bella`, the same
-+     * arithmetic the desktop tooling allows with `.pt` files — applied here to
-+     * the `voices.bin` style rows instead of to tensors on disk.
-+     */
-+    val blends: Map<String, Map<String, Float>> = mapOf(
-+        "af_mynicole" to mapOf("af_nicole" to 0.3f, "af_bella" to 0.7f),
-+        "af_nicole_strong" to mapOf("af_nicole" to 0.7f, "af_bella" to 0.3f),
-+        "af_nicole_medium" to mapOf("af_nicole" to 0.5f, "af_bella" to 0.5f),
-+        "bf_ember" to mapOf("bf_emma" to 0.5f, "bf_alice" to 0.5f),
-+        // Diagnostic: one parent at full weight, so it must sound exactly like
-+        // `af_bella`. If it does, the blend path works; if it is static too, the
-+        // path itself is wrong and mixing at runtime is not the way.
-+        "af_bellaclone" to mapOf("af_bella" to 1.0f),
-+    )
++    @Inject
++    lateinit var voiceBlends: Provider<app.marmalade.tts.data.VoiceBlendRepository>
 +
-+    /** Whether [voiceKey] is a blend rather than a speaker in `voices.bin`. */
-+    fun isBlend(voiceKey: String): Boolean = blends.containsKey(voiceKey)
-+
-+    /** Parent keys of a blend with their weights, or null when it is not one. */
-+    fun blendParts(voiceKey: String): List<Pair<String, Float>>? =
-+        blends[voiceKey]?.map { (key, weight) -> key to weight }
-+
-+    /**
-+     * The parent a blend borrows its generator statistics from: the heaviest one.
-+     *
-+     * Those tables are fitted coefficients, not averages — `var` is a linear model
-+     * over pause fraction and length and the gain is `scale / sqrt(var + eps)`.
-+     * Mixing two voices' coefficients can cancel `var` towards zero, which blows
-+     * the gain up and renders full-scale static, so a blend takes one parent's
-+     * table whole.
-+     */
-+    fun blendStatsParent(voiceKey: String): String? =
-+        blends[voiceKey]?.maxByOrNull { it.value }?.key
-+
-+    /**
-+     * Blend entries for the picker. Deliberately NOT part of [voices]: that list
-+     * is the speaker table, and the app's contracts depend on "every offered
-+     * voice has a `voices.bin` row whose index is its sortOrder". The seeder
-+     * upserts both lists.
-+     */
-+    val blendVoices: List<VoiceMeta> = blends.map { (key, parts) ->
-+        val first = parts.keys.first()
-+        val mix = parts.values.joinToString("/") { "${(it * 100).toInt()}" }
-+        VoiceMeta(
-+            id = voiceId(key),
-+            engine = ENGINE,
-+            displayName = "${prettyName(key)} ($mix)",
-+            languageCode = languageFor(first) ?: "en-US",
-+            sampleRate = SAMPLE_RATE,
-+            gender = genderFor(first),
-+            isInstalled = false,
-+            sortOrder = speakerVoices.size + blends.keys.indexOf(key),
-+        )
-+    }
-+
-     /** The voices the app offers: every speaker but [retiredVoices]. */
-     val voices: List<VoiceMeta> = speakerVoices.filter { it.id !in retiredVoices }
+     @Inject
+     lateinit var keepalive: Provider<KeepaliveCoordinator>
  
-diff --git a/app/src/main/java/app/marmalade/tts/data/SettingsRepository.kt b/app/src/main/java/app/marmalade/tts/data/SettingsRepository.kt
-index 8f2d560..3430e68 100644
---- a/app/src/main/java/app/marmalade/tts/data/SettingsRepository.kt
-+++ b/app/src/main/java/app/marmalade/tts/data/SettingsRepository.kt
-@@ -10,6 +10,7 @@ import androidx.datastore.preferences.core.longPreferencesKey
- import androidx.datastore.preferences.core.stringPreferencesKey
- import app.marmalade.tts.BuildConfig
- import app.marmalade.tts.install.EngineCatalog
-+import app.marmalade.tts.preprocessing.UserPronunciations
- import app.marmalade.tts.perf.KittenRtfMeasurement
- import app.marmalade.tts.perf.RollingRtf
- import app.marmalade.tts.preprocessing.EngineProfiles
-@@ -404,6 +405,17 @@ open class SettingsRepository internal constructor(
-         EngineCatalog.effectiveDeveloperMode(prefs[KEY_SHOW_DEVELOPER_ENGINES] ?: BuildConfig.DEBUG)
+@@ -215,6 +219,44 @@ class MarmaladeTtsApplication : Application() {
+             // 2-part-id rows on upgrade.
+             cloudProviders.get().sync()
+         }
++
++        // User-created Kokoro blends (schema v14). The definitions live in
++        // their own table and the engine resolves them through a registry, so
++        // this one collector keeps all three views in step: the registry the
++        // engine reads weights from, the `voice_meta` rows the picker and the
++        // Android TTS voice enumeration list, and the table itself.
++        //
++        // It must run on every start, not once: the registry is in-memory, so
++        // a cold start rebuilds it here before any synth can ask for a blend.
++        applicationScope.launch {
++            val dao = voiceDao.get()
++            voiceBlends.get().all.collect { rows ->
++                // A row whose spec won't decode has no usable parents; it must
++                // not reach the engine, because a blend with no weights would
++                // ask for a `genstats/` file that doesn't exist. Such a row is
++                // dropped from both the registry and the picker instead.
++                val usable = rows
++                    .map { it to BlendSpec.decode(it.partsSpec) }
++                    .filter { (_, parts) -> parts.size >= BlendSpec.MIN_PARENTS }
++                val previous = KokoroDirectVoiceCatalog.userBlendKeys()
++                val current = usable.map { (row, _) -> row.voiceKey }.toSet()
++
++                // Registry first: [voiceMetaFor] resolves a blend's language
++                // and gender through its dominant parent, which needs the
++                // weights registered.
++                KokoroDirectVoiceCatalog.setUserBlends(
++                    usable.associate { (row, parts) -> row.voiceKey to parts.toMap() },
++                )
++                dao.upsertAll(usable.map { (row, _) -> KokoroDirectVoiceCatalog.voiceMetaFor(row) })
++
++                // Drop picker rows for blends that are gone. Only `my_` keys
++                // are ever candidates, so speakers, shipped presets and cloud
++                // voices can't be touched.
++                for (gone in previous - current) {
++                    dao.deleteById(KokoroDirectVoiceCatalog.voiceId(gone))
++                }
++            }
++        }
      }
  
-+    /**
-+     * User pronunciations: "say this word like that". One entry per line in
-+     * DataStore (`word => replacement`); an empty replacement removes the word
-+     * from speech. Applied by
-+     * [app.marmalade.tts.preprocessing.UserPronunciations] on the preprocessing
-+     * path, so it covers system-TTS clients and the in-app reader alike.
-+     */
-+    open val pronunciations: Flow<List<UserPronunciations.Entry>> = dataStore.data.map { prefs ->
-+        UserPronunciations.parse(prefs[KEY_PRONUNCIATIONS] ?: "")
-+    }
-+
      /**
-      * Per-provider API keys for the Cloud API engine, keyed by
-      * [app.marmalade.tts.data.cloud.CloudProvider.id]. Empty map = engine
-@@ -728,6 +740,13 @@ open class SettingsRepository internal constructor(
-     }
- 
-     /** Persist the show-developer-engines toggle. */
-+    /** Replace the whole pronunciation list. */
-+    open suspend fun setPronunciations(entries: List<UserPronunciations.Entry>) {
-+        dataStore.edit { prefs ->
-+            prefs[KEY_PRONUNCIATIONS] = UserPronunciations.format(entries)
-+        }
-+    }
-+
-     open suspend fun setShowDeveloperEngines(value: Boolean) {
-         dataStore.edit { prefs ->
-             prefs[KEY_SHOW_DEVELOPER_ENGINES] = value
-@@ -787,6 +806,7 @@ open class SettingsRepository internal constructor(
-         // Show the legacy sherpa engines in the engine lists. Absent ⇒
-         // BuildConfig.DEBUG (shown in debug, hidden in release). v0.3.0-alpha.10.Z.
-         private val KEY_SHOW_DEVELOPER_ENGINES = booleanPreferencesKey("show_developer_engines")
-+        private val KEY_PRONUNCIATIONS = stringPreferencesKey("pronunciations")
- 
-         // Cloud API engine keys, one pref per provider:
-         // "cloud_api_key_<providerId>". No provider keyed => unconfigured.
-diff --git a/app/src/main/java/app/marmalade/tts/engine/kokoro/KokoroDirectEngine.kt b/app/src/main/java/app/marmalade/tts/engine/kokoro/KokoroDirectEngine.kt
-index d3f2dd1..c358578 100644
---- a/app/src/main/java/app/marmalade/tts/engine/kokoro/KokoroDirectEngine.kt
-+++ b/app/src/main/java/app/marmalade/tts/engine/kokoro/KokoroDirectEngine.kt
-@@ -1412,7 +1412,14 @@ open class KokoroDirectEngine @Inject constructor(
-      * missing file is a broken bundle, not a fallback. Caller holds [synthLock].
-      */
-     private fun genStatsModel(voiceKey: String): FloatArray {
--        val key = genStatsKeyFor(voiceKey, genStatsVoiceKeys)
-+        // A blend speaks with its dominant parent's statistics: those tables are
-+        // fitted coefficients (see KokoroGenStats.normTable) and averaging them
-+        // cancels the variance towards zero — an exploding gain, i.e. static.
-+        val statsKey = KokoroDirectVoiceCatalog.blendStatsParent(voiceKey) ?: voiceKey
-+        if (statsKey != voiceKey) {
-+            Log.i(TAG, "blend '$voiceKey' uses '$statsKey' generator statistics")
-+        }
-+        val key = genStatsKeyFor(statsKey, genStatsVoiceKeys)
-         return genStatsModels.getOrPut(key) {
-             // The streaming layout check ([hasStreamingLayout]) found every one of [genStatsVoiceKeys].
-             val bytes = File(engineDir, "$GENSTATS_DIR/$key.bin").readBytes()
-@@ -1524,8 +1531,9 @@ open class KokoroDirectEngine @Inject constructor(
-         speed: Float,
-         styleRow: Int,
-     ): Map<String, OnnxTensor> {
--        val sid = speakerIdFor(voiceName)
--        if (sid < 0) {
-+        val blend = KokoroDirectVoiceCatalog.blendParts(voiceName)
-+        val sid = if (blend != null) -1 else speakerIdFor(voiceName)
-+        if (sid < 0 && blend == null) {
-             Log.w(TAG, "unknown voice '$voiceName' — falling back to speaker 0")
-         }
-         val resolvedSid = if (sid >= 0) sid else 0
-@@ -1533,7 +1541,11 @@ open class KokoroDirectEngine @Inject constructor(
-         // Fill reusable scratch buffers directly — no intermediate FloatArray.
-         val styleFloat = styleScratchFloat ?: error("style scratch missing")
-         val speedFloat = speedScratchFloat ?: error("speed scratch missing")
--        fillStyleScratch(resolvedSid, styleRow, styleFloat)
-+        if (blend != null) {
-+            fillBlendStyleScratch(blend, styleRow, styleFloat)
-+        } else {
-+            fillStyleScratch(resolvedSid, styleRow, styleFloat)
-+        }
-         speedFloat.clear()
-         speedFloat.put(speed)
-         speedFloat.rewind()
-@@ -1759,6 +1771,65 @@ open class KokoroDirectEngine @Inject constructor(
-         scratch.rewind()
-     }
- 
-+    /**
-+     * Fill [scratch] with the style row of a blended voice: the weighted mean of
-+     * its parents' rows at the same phoneme position, in the same
-+     * `[speaker, MAX_TOKEN_LEN, STYLE_DIM]` layout [fillStyleScratch] reads.
-+     *
-+     * The mix is computed per chunk because `voices.bin` cannot grow (the engine
-+     * checks its size against the model's speaker count). The result is written
-+     * with the same single relative bulk put [fillStyleScratch] uses.
-+     */
-+    private fun fillBlendStyleScratch(parts: List<Pair<String, Float>>, len: Int, scratch: FloatBuffer) {
-+        val view = voicesFloatView
-+        if (view == null) {
-+            fillStyleScratch(0, len, scratch)
-+            return
-+        }
-+        val total = parts.sumOf { it.second.toDouble() }.toFloat().takeIf { it > 0f } ?: 1f
-+        val clampedLen = len.coerceIn(0, MAX_TOKEN_LEN - 1)
-+        val mixed = FloatArray(STYLE_DIM)
-+        val row = FloatArray(STYLE_DIM)
-+        var used = 0
-+        for ((parentKey, weight) in parts) {
-+            val parentId = speakerIdFor(parentKey)
-+            if (parentId < 0) {
-+                Log.w(TAG, "blend parent '$parentKey' is not a speaker — skipping")
-+                continue
-+            }
-+            val start = parentId * MAX_TOKEN_LEN * STYLE_DIM + clampedLen * STYLE_DIM
-+            if (start + STYLE_DIM > view.limit()) continue
-+            val src = view.duplicate().apply {
-+                position(start)
-+                limit(start + STYLE_DIM)
-+            }
-+            src.get(row)
-+            val scale = weight / total
-+            for (i in 0 until STYLE_DIM) mixed[i] += row[i] * scale
-+            used++
-+        }
-+
-+        // A zero, NaN or exploding row is what "only static" sounds like. Never
-+        // ship one: fall back to the heaviest parent, which is a real voice.
-+        var energy = 0.0f
-+        var worst = 0.0f
-+        for (v in mixed) {
-+            energy += kotlin.math.abs(v)
-+            worst = maxOf(worst, kotlin.math.abs(v))
-+        }
-+        val sane = used > 0 && energy.isFinite() && energy > 1e-4f && worst < 1e4f
-+        Log.w(TAG, "blend row: parents=$used len=$clampedLen energy=$energy max=$worst sane=$sane")
-+        if (!sane) {
-+            val parent = parts.maxByOrNull { it.second }?.first
-+            Log.w(TAG, "blend row unusable — using '$parent' row instead")
-+            fillStyleScratch(speakerIdFor(parent ?: "").coerceAtLeast(0), len, scratch)
-+            return
-+        }
-+        scratch.clear()
-+        scratch.put(mixed)
-+        scratch.rewind()
-+    }
-+
-     /** Cast ORT's polymorphic output into a flat FloatArray. */
-     private fun extractWaveform(value: Any?): FloatArray = when (value) {
-         is FloatArray -> value
-@@ -1931,7 +2002,9 @@ open class KokoroDirectEngine @Inject constructor(
-          * voices passes its own keys ([genStatsVoiceKeys]).
-          */
-         internal val CATALOG_VOICE_KEYS: List<String> =
--            KokoroDirectVoiceCatalog.voices.map { it.id.substringAfter(':') }
-+            KokoroDirectVoiceCatalog.voices
-+                .map { it.id.substringAfter(':') }
-+                .filterNot { KokoroDirectVoiceCatalog.isBlend(it) }
- 
-         /** Whether [dir] holds the streaming pair and the generator statistics of every one of [voiceKeys]. */
-         internal fun hasStreamingLayout(dir: File, voiceKeys: List<String> = CATALOG_VOICE_KEYS): Boolean =
-diff --git a/app/src/main/java/app/marmalade/tts/preprocessing/Preprocessor.kt b/app/src/main/java/app/marmalade/tts/preprocessing/Preprocessor.kt
-index 0a9b01a..4178358 100644
---- a/app/src/main/java/app/marmalade/tts/preprocessing/Preprocessor.kt
-+++ b/app/src/main/java/app/marmalade/tts/preprocessing/Preprocessor.kt
-@@ -72,6 +72,9 @@ class Preprocessor @Inject constructor(
-                 out = rule.transform(out)
-             }
-         }
-+        // User pronunciations run last, so a rule that rewrites a word still gets
-+        // the user's say in how it sounds.
-+        out = UserPronunciations.apply(out)
-         // Final whitespace collapse, newline-preserving (see the module
-         // comment for why this diverges from the CLI's flat collapse).
-         return collapseWhitespacePreservingNewlines(out)
-diff --git a/app/src/main/java/app/marmalade/tts/preprocessing/PronunciationFile.kt b/app/src/main/java/app/marmalade/tts/preprocessing/PronunciationFile.kt
+diff --git a/app/src/main/java/app/marmalade/tts/data/BlendSpec.kt b/app/src/main/java/app/marmalade/tts/data/BlendSpec.kt
 new file mode 100644
-index 0000000..919b4f1
+index 0000000..35906be
 --- /dev/null
-+++ b/app/src/main/java/app/marmalade/tts/preprocessing/PronunciationFile.kt
-@@ -0,0 +1,79 @@
-+package app.marmalade.tts.preprocessing
-+
-+import app.marmalade.tts.preprocessing.UserPronunciations.Entry
-+import org.json.JSONArray
-+import org.json.JSONObject
++++ b/app/src/main/java/app/marmalade/tts/data/BlendSpec.kt
+@@ -0,0 +1,170 @@
++package app.marmalade.tts.data
 +
 +/**
-+ * Reading a pronunciation list out of a file the user picked.
++ * Encoding, validation and naming for user-created blends.
 + *
-+ * Two shapes, both accepted, because people keep these lists by hand and in
-+ * other tools:
++ * Pure Kotlin on purpose: no Room, no org.json, no Android — so the codec and
++ * the rules can be unit-tested on a plain JVM (`BlendSpecTest`), which is the
++ * only place a mistake in them would be caught before an APK is built.
 + *
-+ * ```json
-+ * { "Hermione": "Her-my-oh-nee", "Worcester": "Wuster", "Chapter": "" }
-+ * ```
-+ * ```json
-+ * [ {"word": "Hermione", "replacement": "Her-my-oh-nee"},
-+ *   {"word": "Chapter",    "replacement": ""} ]
-+ * ```
-+ *
-+ * and a plain text list, one `word => replacement` per line — the same form the
-+ * app stores, so a saved list can be edited in a text editor and imported back.
-+ *
-+ * Tolerant on purpose: a malformed entry is skipped, never thrown, and an empty
-+ * replacement is kept — that is the "remove this word" case, not a mistake.
-+ * org.json rather than a new dependency, matching the project's precedent
-+ * ([app.marmalade.tts.audio.EffectBlockJson]).
++ * A blend's parent weights do not need to sum to 1: the engine divides by the
++ * total when it mixes (`KokoroDirectEngine.fillBlendStyleScratch`), so
++ * `0.7 / 0.3` and `7 / 3` speak identically. Weights are only ever positive;
++ * a zero or negative parent would be silently dropped by that division and the
++ * user would hear something other than what the sliders showed.
 + */
-+object PronunciationFile {
++object BlendSpec {
 +
-+    /** Parse [raw] as JSON, falling back to the line format. Never throws. */
-+    fun parse(raw: String): List<Entry> {
-+        val trimmed = raw.trim()
-+        if (trimmed.isEmpty()) return emptyList()
-+        val fromJson = runCatching { parseJson(trimmed) }.getOrNull()
-+        if (fromJson != null && fromJson.isNotEmpty()) return fromJson
-+        return UserPronunciations.parse(raw)
++    /** Fewest parents a blend may have — a one-parent blend is just a voice. */
++    const val MIN_PARENTS = 2
++
++    /** Most parents a blend may have. Each extra parent is another slider. */
++    const val MAX_PARENTS = 4
++
++    /**
++     * Prefix of every user-created blend key.
++     *
++     * `my_` is deliberate: no Kokoro speaker key starts with `m` followed by
++     * `y`, so a user blend can never collide with a `voices.bin` row, and
++     * [KokoroDirectVoiceCatalog.prettyName]'s region lookup doesn't mistake
++     * it for a real language prefix.
++     */
++    const val KEY_PREFIX = "my_"
++
++    /** Key used by the editor for the not-yet-saved blend it previews. */
++    const val PREVIEW_KEY = "my_preview"
++
++    private const val PAIR_SEP = '|'
++    private const val KEY_SEP = ':'
++    private const val MAX_SLUG = 24
++
++    /** Why a draft blend can't be saved. The editor maps each to a string. */
++    enum class Error {
++        NameBlank,
++        TooFewParents,
++        TooManyParents,
++        DuplicateParent,
++        NotASpeaker,
++        BlendParent,
++        BadWeight,
 +    }
 +
-+    private fun parseJson(raw: String): List<Entry> = when (raw.first()) {
-+        '{' -> fromObject(JSONObject(raw))
-+        '[' -> fromArray(JSONArray(raw))
-+        else -> emptyList()
-+    }
++    /** `[("af_bella", 0.7f)]` → `"af_bella:0.7"`. Inverse of [decode]. */
++    fun encode(parts: List<Pair<String, Float>>): String =
++        parts.joinToString(PAIR_SEP.toString()) { (key, weight) -> "$key$KEY_SEP$weight" }
 +
-+    /** `{"word": "say as", …}` */
-+    private fun fromObject(obj: JSONObject): List<Entry> =
-+        obj.keys().asSequence()
-+            .mapNotNull { key ->
-+                val word = key.trim()
-+                if (word.isEmpty()) null else Entry(word, obj.optString(key, "").trim())
-+            }
-+            .toList()
-+
-+    /** `[{"word": …, "replacement": …}, …]`, also accepting `["word", "say as"]` pairs. */
-+    private fun fromArray(arr: JSONArray): List<Entry> {
-+        val out = ArrayList<Entry>(arr.length())
-+        for (i in 0 until arr.length()) {
-+            when (val item = arr.opt(i)) {
-+                is JSONObject -> {
-+                    val word = (item.optString("word", item.optString("term", ""))).trim()
-+                    if (word.isNotEmpty()) {
-+                        out += Entry(word, item.optString("replacement", item.optString("sayAs", "")).trim())
-+                    }
-+                }
-+                is JSONArray -> {
-+                    if (item.length() >= 1) {
-+                        val word = item.optString(0, "").trim()
-+                        if (word.isNotEmpty()) {
-+                            out += Entry(word, item.optString(1, "").trim())
-+                        }
-+                    }
-+                }
-+                else -> Unit
-+            }
++    /**
++     * Parse a stored spec. Returns an empty list — never throws — for a
++     * missing, empty or corrupt one: a bad row is a system boundary (an
++     * interrupted write, a hand-edited database), and it must degrade to
++     * "this blend has no parents" rather than crash the engine mid-synthesis.
++     *
++     * Speaker keys never contain `:` or `|`, which is what makes this
++     * unambiguous; [splitKey] below is the guard that keeps it true.
++     */
++    fun decode(spec: String): List<Pair<String, Float>> {
++        if (spec.isBlank()) return emptyList()
++        val out = ArrayList<Pair<String, Float>>(MAX_PARENTS)
++        for (chunk in spec.split(PAIR_SEP)) {
++            if (chunk.isBlank()) continue
++            val at = chunk.lastIndexOf(KEY_SEP)
++            if (at <= 0 || at == chunk.lastIndex) return emptyList()
++            val key = chunk.substring(0, at)
++            val weight = chunk.substring(at + 1).toFloatOrNull() ?: return emptyList()
++            if (!weight.isFinite() || weight <= 0f) return emptyList()
++            out += key to weight
 +        }
 +        return out
 +    }
-+}
-diff --git a/app/src/main/java/app/marmalade/tts/preprocessing/UserPronunciations.kt b/app/src/main/java/app/marmalade/tts/preprocessing/UserPronunciations.kt
-new file mode 100644
-index 0000000..c9a75e2
---- /dev/null
-+++ b/app/src/main/java/app/marmalade/tts/preprocessing/UserPronunciations.kt
-@@ -0,0 +1,112 @@
-+package app.marmalade.tts.preprocessing
 +
-+/**
-+ * User pronunciations — "say this word like that".
-+ *
-+ * A respelling, not IPA: the replacement is ordinary text the engine will
-+ * phonemize as usual, which is why this works for every engine (Kokoro, Piper,
-+ * Pocket, the cloud voices) and needs no phoneme knowledge from the user.
-+ *
-+ * An **empty replacement removes the word** from speech — handy for running
-+ * heads, page furniture, or a name that only ever gets in the way.
-+ *
-+ * Matching is case-insensitive and whole-word: `St` never touches `Stone`, and
-+ * because entries are applied longest-first, `Dr Who` wins over `Dr`.
-+ *
-+ * Storage is one entry per line, `word => replacement`, so the value is
-+ * human-readable in DataStore and survives a settings export.
-+ */
-+object UserPronunciations {
-+
-+    data class Entry(val word: String, val replacement: String)
-+
-+    private const val SEPARATOR = " => "
-+    private const val ARROW = "=>"
++    /** Sum of the weights; 0 when there are none. */
++    fun total(parts: List<Pair<String, Float>>): Float =
++        parts.sumOf { it.second.toDouble() }.toFloat()
 +
 +    /**
-+     * The current entries. Written by the settings collector in
-+     * [app.marmalade.tts.service.MarmaladeTtsService] and read from the
-+     * preprocessing path, which runs on the synthesis worker and cannot
-+     * suspend to read DataStore.
++     * [parts] as percentages of their total, in the same order — what the
++     * picker's subtitle and the editor's sliders show. Falls back to an even
++     * split when the total is not positive, so a display can never divide by
++     * zero.
++     */
++    fun percentages(parts: List<Pair<String, Float>>): List<Int> {
++        if (parts.isEmpty()) return emptyList()
++        val total = total(parts)
++        if (total <= 0f || !total.isFinite()) {
++            return parts.map { 100 / parts.size }
++        }
++        return parts.map { (it.second / total * 100f).toInt() }
++    }
++
++    /**
++     * The heaviest parent — the one whose generator statistics, language,
++     * espeak voice and gender the blend borrows.
++     *
++     * Ties go to the earlier parent, matching `Map.maxByOrNull`'s behaviour in
++     * the catalog so a blend behaves the same before and after it is saved.
++     */
++    fun dominant(parts: List<Pair<String, Float>>): String? =
++        parts.maxByOrNull { it.second }?.first
++
++    /** Whether [voiceKey] is the shape of a user-created blend key. */
++    fun isUserBlendKey(voiceKey: String): Boolean = voiceKey.startsWith(KEY_PREFIX)
++
++    /**
++     * `"Warm Narrator"` → `"warm_narrator"`: lowercase ASCII letters and
++     * digits, everything else collapsed to a single `_`, trimmed of leading
++     * and trailing underscores, capped at [MAX_SLUG] characters. A name with
++     * nothing usable in it (e.g. `"हिंदी"`) slugs to `"blend"`, and
++     * [keyFor] disambiguates.
++     */
++    fun slug(name: String): String {
++        val sb = StringBuilder()
++        for (c in name.lowercase()) {
++            when {
++                c in 'a'..'z' || c in '0'..'9' -> sb.append(c)
++                else -> if (sb.isNotEmpty() && sb.last() != '_') sb.append('_')
++            }
++        }
++        val trimmed = sb.toString().trim('_').take(MAX_SLUG).trim('_')
++        return trimmed.ifEmpty { "blend" }
++    }
++
++    /**
++     * A free blend key for [name], avoiding every key in [taken] (speakers,
++     * built-in presets and other blends) by appending `_2`, `_3`, … — so two
++     * blends called "Warm Narrator" can coexist and neither shadows a speaker.
++     */
++    fun keyFor(name: String, taken: Collection<String>): String {
++        val base = KEY_PREFIX + slug(name)
++        if (base !in taken) return base
++        var n = 2
++        while ("${base}_$n" in taken) n++
++        return "${base}_$n"
++    }
++
++    /**
++     * The reason [parts] can't be saved under [name], or null when they can.
++     *
++     * [isSpeaker] and [isBlend] are injected rather than read from the catalog
++     * so this stays pure Kotlin — the repository passes the catalog's
++     * `speakerIdFor(..) >= 0` and `isBlend(..)`.
++     */
++    fun validate(
++        name: String,
++        parts: List<Pair<String, Float>>,
++        isSpeaker: (String) -> Boolean,
++        isBlend: (String) -> Boolean,
++    ): Error? {
++        if (name.isBlank()) return Error.NameBlank
++        if (parts.size < MIN_PARENTS) return Error.TooFewParents
++        if (parts.size > MAX_PARENTS) return Error.TooManyParents
++        if (parts.map { it.first }.toSet().size != parts.size) return Error.DuplicateParent
++        for ((key, weight) in parts) {
++            if (!weight.isFinite() || weight <= 0f) return Error.BadWeight
++            // A blend of a blend would recurse through the registry with no
++            // cycle check, so the parents must be plain speakers.
++            if (isBlend(key)) return Error.BlendParent
++            if (!isSpeaker(key)) return Error.NotASpeaker
++        }
++        return null
++    }
++}
+diff --git a/app/src/main/java/app/marmalade/tts/data/KokoroDirectVoiceCatalog.kt b/app/src/main/java/app/marmalade/tts/data/KokoroDirectVoiceCatalog.kt
+index f721a8a..b606fc9 100644
+--- a/app/src/main/java/app/marmalade/tts/data/KokoroDirectVoiceCatalog.kt
++++ b/app/src/main/java/app/marmalade/tts/data/KokoroDirectVoiceCatalog.kt
+@@ -1,5 +1,6 @@
+ package app.marmalade.tts.data
+ 
++import app.marmalade.tts.data.db.VoiceBlend
+ import app.marmalade.tts.data.db.VoiceMeta
+ 
+ /**
+@@ -130,12 +131,61 @@ object KokoroDirectVoiceCatalog {
+         "af_bellaclone" to mapOf("af_bella" to 1.0f),
+     )
+ 
++    /**
++     * Blends the user created in the app, keyed like [blends] and resolved the
++     * same way. Kept out of the two static maps above because they are
++     * `val`s built at class-load time and this one changes at runtime: the
++     * application-scoped collector in [app.marmalade.tts.MarmaladeTtsApplication]
++     * replaces it whenever the `voice_blend` table changes.
++     *
++     * `@Volatile` because synthesis reads it on the service thread while the
++     * collector writes it on IO — the reference swap is atomic, so a reader
++     * sees either the whole old map or the whole new one.
 +     */
 +    @Volatile
-+    var entries: List<Entry> = emptyList()
++    private var userBlends: Map<String, Map<String, Float>> = emptyMap()
 +
 +    /**
-+     * Parse the stored form; malformed lines are skipped rather than thrown.
++     * The one blend the editor is auditioning, not saved yet. Separate from
++     * [userBlends] so the collector's next emission can't wipe a draft the
++     * user is still adjusting.
++     */
++    @Volatile
++    private var draftBlend: Pair<String, Map<String, Float>>? = null
++
++    /** Replace the user-created blend set. Called by the `voice_blend` collector. */
++    fun setUserBlends(blends: Map<String, Map<String, Float>>) {
++        userBlends = blends
++    }
++
++    /** Keys of the user-created blends currently known. */
++    fun userBlendKeys(): Set<String> = userBlends.keys
++
++    /** Register [parts] under [voiceKey] for an audition; see [clearDraftBlend]. */
++    fun setDraftBlend(voiceKey: String, parts: List<Pair<String, Float>>) {
++        draftBlend = voiceKey to parts.toMap()
++    }
++
++    /** Drop the auditioned blend. Never touches saved ones. */
++    fun clearDraftBlend() {
++        draftBlend = null
++    }
++
++    /**
++     * A blend's weights, whichever kind it is: a shipped preset, a user blend,
++     * or the editor's unsaved draft. Null for a plain speaker — the engine uses
++     * that to tell the two paths apart.
++     */
++    private fun partsOf(voiceKey: String): Map<String, Float>? =
++        blends[voiceKey] ?: userBlends[voiceKey]
++            ?: draftBlend?.takeIf { it.first == voiceKey }?.second
++
+     /** Whether [voiceKey] is a blend rather than a speaker in `voices.bin`. */
+-    fun isBlend(voiceKey: String): Boolean = blends.containsKey(voiceKey)
++    fun isBlend(voiceKey: String): Boolean = partsOf(voiceKey) != null
+ 
+     /** Parent keys of a blend with their weights, or null when it is not one. */
+     fun blendParts(voiceKey: String): List<Pair<String, Float>>? =
+-        blends[voiceKey]?.map { (key, weight) -> key to weight }
++        partsOf(voiceKey)?.map { (key, weight) -> key to weight }
+ 
+     /**
+      * The parent a blend borrows its generator statistics from: the heaviest one.
+@@ -147,7 +197,43 @@ object KokoroDirectVoiceCatalog {
+      * table whole.
+      */
+     fun blendStatsParent(voiceKey: String): String? =
+-        blends[voiceKey]?.maxByOrNull { it.value }?.key
++        partsOf(voiceKey)?.maxByOrNull { it.value }?.key
++
++    /**
++     * The speaker a voice's language, espeak voice and gender come from: a
++     * blend's heaviest parent (the same one it takes generator statistics
++     * from, so a blend never mixes "sounds like Nicole" with "phonemized as
++     * Hindi"), or the voice itself when it is a plain speaker.
++     */
++    private fun speakerKeyFor(voiceKey: String): String =
++        blendStatsParent(voiceKey) ?: voiceKey
++
++    /**
++     * Where a user blend's `sortOrder` starts: after every speaker and every
++     * shipped preset, so the picker lists blends last. [existingCount] keeps
++     * two blends created in the same session from sharing a position.
++     */
++    fun nextUserBlendSortOrder(existingCount: Int): Int =
++        speakerVoices.size + blends.size + existingCount
++
++    /**
++     * The picker row for a user-created blend, built from its stored definition.
 +     *
-+     * Accepts both `word => replacement` and the trailing-space-less
-+     * `word =>` that [format] writes for an empty replacement (and that a user
-+     * may type by hand) — otherwise an entry that removes a word would not
-+     * survive a save/load round-trip.
++     * [VoiceBlend.name] becomes the display name verbatim (no flag emoji — the
++     * user named it), while language and gender come from the dominant parent
++     * through [languageFor] / [genderFor], so a `af_bella` + `hf_alpha` blend
++     * declared as 70/30 is an English voice phonemized as English.
 +     */
-+    fun parse(raw: String): List<Entry> =
-+        raw.lineSequence()
-+            .mapNotNull { line ->
-+                val cut = line.indexOf(SEPARATOR)
-+                if (cut > 0) {
-+                    val word = line.substring(0, cut).trim()
-+                    return@mapNotNull if (word.isEmpty()) {
-+                        null
-+                    } else {
-+                        Entry(word, line.substring(cut + SEPARATOR.length).trim())
-+                    }
-+                }
-+                val trimmed = line.trimEnd()
-+                if (!trimmed.endsWith(ARROW)) return@mapNotNull null
-+                val word = trimmed.dropLast(ARROW.length).trim()
-+                if (word.isEmpty()) null else Entry(word, "")
-+            }
-+            .toList()
-+
-+    /**
-+     * The stored form: one `word => replacement` per line, with no trailing
-+     * space when the replacement is empty (`Chapter =>`). [parse] accepts both
-+     * that and a hand-typed `Chapter => `.
-+     */
-+    fun format(entries: List<Entry>): String =
-+        entries.joinToString("\n") { "${it.word}$SEPARATOR${it.replacement}".trimEnd() }
-+
-+    /**
-+     * Apply [entries] to [text]. Empty replacements are removed along with the
-+     * space they leave behind; the caller's whitespace collapse finishes the job.
-+     */
-+    fun apply(text: String, entries: List<Entry>): String {
-+        if (text.isEmpty() || entries.isEmpty()) return text
-+        var out = text
-+        for (entry in entries.sortedByDescending { it.word.length }) {
-+            if (entry.word.isBlank()) continue
-+            val replacement = entry.replacement
-+            out = patternFor(entry.word).replace(out) { replacement }
++    fun voiceMetaFor(blend: VoiceBlend): VoiceMeta = VoiceMeta(
++        id = voiceId(blend.voiceKey),
++        engine = ENGINE,
++        displayName = blend.name,
++        languageCode = languageFor(blend.voiceKey) ?: "en-US",
++        sampleRate = SAMPLE_RATE,
++        gender = genderFor(blend.voiceKey),
++        isInstalled = false,
++        sortOrder = blend.sortOrder,
++    )
+ 
+     /**
+      * Blend entries for the picker. Deliberately NOT part of [voices]: that list
+@@ -224,17 +310,21 @@ object KokoroDirectVoiceCatalog {
+             .replaceFirstChar { it.uppercase() }
+ 
+     /** Gender derivation from Kokoro voice-key second character (`f` / `m`). */
+-    fun genderFor(voiceKey: String): String? = when {
+-        voiceKey.length < 2 -> null
+-        voiceKey[1] == 'f' -> "female"
+-        voiceKey[1] == 'm' -> "male"
+-        else -> null
++    fun genderFor(voiceKey: String): String? {
++        val key = speakerKeyFor(voiceKey)
++        return when {
++            key.length < 2 -> null
++            key[1] == 'f' -> "female"
++            key[1] == 'm' -> "male"
++            else -> null
 +        }
-+        // A removed word can leave a space before punctuation ("Chapter 1 , the").
-+        return out.replace(Regex("\\s+([,.;:!?])"), "$1")
-+    }
+     }
+ 
+     /** Natural BCP-47 language from Kokoro voice-key first character. */
+     fun languageFor(voiceKey: String): String? {
+-        if (voiceKey.isEmpty()) return null
+-        return when (voiceKey[0]) {
++        val key = speakerKeyFor(voiceKey)
++        if (key.isEmpty()) return null
++        return when (key[0]) {
+             'a' -> "en-US"
+             'b' -> "en-GB"
+             'e' -> "es-ES"
+@@ -263,8 +353,9 @@ object KokoroDirectVoiceCatalog {
+      * loanwords, numbers), where en-us is the right reading.
+      */
+     fun espeakVoiceFor(voiceKey: String): String {
+-        if (voiceKey.isEmpty()) return "en-us"
+-        return when (voiceKey[0]) {
++        val key = speakerKeyFor(voiceKey)
++        if (key.isEmpty()) return "en-us"
++        return when (key[0]) {
+             'a' -> "en-us"
+             'b' -> "en-gb"
+             'e' -> "es"
+diff --git a/app/src/main/java/app/marmalade/tts/data/VoiceBlendRepository.kt b/app/src/main/java/app/marmalade/tts/data/VoiceBlendRepository.kt
+new file mode 100644
+index 0000000..9282e5f
+--- /dev/null
++++ b/app/src/main/java/app/marmalade/tts/data/VoiceBlendRepository.kt
+@@ -0,0 +1,120 @@
++package app.marmalade.tts.data
 +
-+    /** Convenience for the preprocessing path. */
-+    fun apply(text: String): String = apply(text, entries)
++import app.marmalade.tts.data.db.VoiceAliasDao
++import app.marmalade.tts.data.db.VoiceBlend
++import app.marmalade.tts.data.db.VoiceBlendDao
++import app.marmalade.tts.data.db.VoiceMetaDao
++import javax.inject.Inject
++import javax.inject.Singleton
++import kotlinx.coroutines.flow.Flow
++
++/**
++ * Thrown (as a [Result] failure) when a draft blend breaks a rule from
++ * [BlendSpec.validate]. The editor maps [error] to a string, so the rules stay
++ * in one place and the UI never re-implements them.
++ */
++class BlendRejected(val error: BlendSpec.Error) : Exception(error.name)
++
++/**
++ * Read/write access to user-created Kokoro blends.
++ *
++ * Writes touch exactly one table — `voice_blend`. The picker's `voice_meta`
++ * row and the engine's registry entry are both produced by the
++ * application-scoped collector watching [all], so there is a single writer for
++ * each and no way for the three views of a blend to disagree.
++ *
++ * Deleting is the interesting case: a blend is a *voice*, so anything may
++ * point at it — the default voice selection, an alias, a per-app route. Delete
++ * therefore reuses [migrateRetiredVoices], the same path that drops a retired
++ * catalog voice: references move to the default voice, and the picker row goes.
++ */
++@Singleton
++class VoiceBlendRepository @Inject constructor(
++    private val blends: VoiceBlendDao,
++    private val voices: VoiceMetaDao,
++    private val aliases: VoiceAliasDao,
++    private val settings: SettingsRepository,
++) {
++
++    /** Every user-created blend, in picker order. The collector's source. */
++    val all: Flow<List<VoiceBlend>> = blends.getAll()
 +
 +    /**
-+     * Merge [imported] into [existing]: an imported entry replaces the existing
-+     * one for the same word (case-insensitive), everything else is kept. Returns
-+     * the merged list, existing order first so the list doesn't jump around
-+     * after an import.
++     * Check a draft against the rules without saving it. Null = saveable.
++     * The editor calls this on every slider move so a bad state is visible
++     * before Save is tapped.
 +     */
-+    fun merge(existing: List<Entry>, imported: List<Entry>): List<Entry> {
-+        if (imported.isEmpty()) return existing
-+        val byWord = LinkedHashMap<String, Entry>()
-+        for (entry in existing) byWord[entry.word.lowercase()] = entry
-+        for (entry in imported) byWord[entry.word.lowercase()] = entry
-+        return byWord.values.toList()
-+    }
-+
-+    /**
-+     * Whole-word, case-insensitive. Letters and digits both count as word
-+     * characters, so `4` in "Chapter 4" is not clipped out of "Chapter 40".
-+     */
-+    private fun patternFor(word: String): Regex =
-+        Regex(
-+            "(?<![\\p{L}\\p{N}])" + Regex.escape(word) + "(?![\\p{L}\\p{N}])",
-+            RegexOption.IGNORE_CASE,
++    suspend fun validate(name: String, parts: List<Pair<String, Float>>): BlendSpec.Error? =
++        BlendSpec.validate(
++            name = name,
++            parts = parts,
++            isSpeaker = { key -> KokoroDirectVoiceCatalog.speakerIdFor(key) >= 0 },
++            isBlend = { key -> KokoroDirectVoiceCatalog.isBlend(key) },
 +        )
++
++    /**
++     * Save a new blend under a key minted from [name]. Returns that key, which
++     * is what the editor needs to switch into edit mode without reloading.
++     */
++    suspend fun create(name: String, parts: List<Pair<String, Float>>): Result<String> {
++        validate(name, parts)?.let { return Result.failure(BlendRejected(it)) }
++        val existing = blends.getAllOnce()
++        val key = BlendSpec.keyFor(name, takenKeys(existing))
++        blends.upsert(
++            VoiceBlend(
++                voiceKey = key,
++                name = name.trim(),
++                partsSpec = BlendSpec.encode(parts),
++                sortOrder = KokoroDirectVoiceCatalog.nextUserBlendSortOrder(existing.size),
++                createdAt = System.currentTimeMillis(),
++            ),
++        )
++        return Result.success(key)
++    }
++
++    /**
++     * Overwrite an existing blend's name and weights.
++     *
++     * The key and `sortOrder` are preserved: the key is embedded in every
++     * reference to the voice (default selection, aliases, per-app routes), and
++     * the sort order is the user's list position — renaming a blend must not
++     * move it or unlink it.
++     */
++    suspend fun update(
++        voiceKey: String,
++        name: String,
++        parts: List<Pair<String, Float>>,
++    ): BlendSpec.Error? {
++        val existing = blends.findById(voiceKey) ?: return BlendSpec.Error.NotASpeaker
++        validate(name, parts)?.let { return it }
++        blends.upsert(
++            existing.copy(name = name.trim(), partsSpec = BlendSpec.encode(parts)),
++        )
++        return null
++    }
++
++    /** Delete a blend and move every reference to it onto the default voice. */
++    suspend fun delete(voiceKey: String) {
++        val id = KokoroDirectVoiceCatalog.voiceId(voiceKey)
++        migrateRetiredVoices(
++            mapOf(id to KokoroDirectVoiceCatalog.DEFAULT_VOICE_ID),
++            aliases,
++            voices,
++            settings,
++        )
++        blends.deleteById(voiceKey)
++    }
++
++    /**
++     * Every key a new blend must avoid: the speakers in `voices.bin`, the
++     * shipped presets, and the blends already saved. Without the last one,
++     * two blends with the same name would overwrite each other instead of
++     * becoming `my_name` and `my_name_2`.
++     */
++    private suspend fun takenKeys(existing: List<VoiceBlend>): Set<String> =
++        KokoroDirectVoiceCatalog.voices
++            .map { it.id.substringAfter(':') }
++            .toSet() +
++            KokoroDirectVoiceCatalog.blends.keys +
++            existing.map { it.voiceKey }
 +}
-diff --git a/app/src/main/java/app/marmalade/tts/service/MarmaladeTtsService.kt b/app/src/main/java/app/marmalade/tts/service/MarmaladeTtsService.kt
-index 75d4873..254c114 100644
---- a/app/src/main/java/app/marmalade/tts/service/MarmaladeTtsService.kt
-+++ b/app/src/main/java/app/marmalade/tts/service/MarmaladeTtsService.kt
-@@ -40,6 +40,7 @@ import app.marmalade.tts.lang.VoiceForLanguage
- import app.marmalade.tts.preprocessing.EmojiProsody
- import app.marmalade.tts.preprocessing.Emotion
- import app.marmalade.tts.preprocessing.Preprocessor
-+import app.marmalade.tts.preprocessing.UserPronunciations
- import dagger.hilt.android.AndroidEntryPoint
- import java.util.concurrent.ConcurrentHashMap
- import javax.inject.Inject
-@@ -387,6 +388,13 @@ class MarmaladeTtsService : TextToSpeechService() {
-                 }
-             }
-         }
-+        // User pronunciations live in a volatile holder: the preprocessing path
-+        // runs on the synthesis worker and cannot suspend to read DataStore.
-+        serviceScope.launch {
-+            settings.pronunciations.collect { list ->
-+                UserPronunciations.entries = list
-+            }
-+        }
-         // Model warm-up. Only Persistent keepalive warms everything (shared
-         // with KeepaliveCoordinator via EngineWarmup); otherwise warm just
-         // the engine this device would actually route to, because a warm-all
-diff --git a/app/src/main/java/app/marmalade/tts/ui/screen/AdvancedSettingsScreen.kt b/app/src/main/java/app/marmalade/tts/ui/screen/AdvancedSettingsScreen.kt
-index 0aa7978..415a75a 100644
---- a/app/src/main/java/app/marmalade/tts/ui/screen/AdvancedSettingsScreen.kt
-+++ b/app/src/main/java/app/marmalade/tts/ui/screen/AdvancedSettingsScreen.kt
-@@ -3,10 +3,12 @@ package app.marmalade.tts.ui.screen
- import androidx.compose.foundation.clickable
- import androidx.compose.foundation.layout.Arrangement
- import androidx.compose.foundation.layout.Column
-+import androidx.compose.foundation.layout.Row
- import androidx.compose.foundation.layout.ExperimentalLayoutApi
- import androidx.compose.foundation.layout.FlowRow
- import androidx.compose.foundation.layout.WindowInsets
- import androidx.compose.foundation.layout.fillMaxSize
-+import androidx.compose.foundation.layout.fillMaxWidth
- import androidx.compose.foundation.layout.padding
- import androidx.compose.foundation.rememberScrollState
- import androidx.compose.foundation.selection.toggleable
-@@ -14,6 +16,7 @@ import androidx.compose.foundation.verticalScroll
- import androidx.compose.material.icons.Icons
- import androidx.compose.material.icons.automirrored.filled.ArrowBack
- import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
-+import androidx.compose.material.icons.filled.Delete
- import androidx.compose.material3.CenterAlignedTopAppBar
- import androidx.compose.material3.ExperimentalMaterial3Api
- import androidx.compose.material3.HorizontalDivider
-@@ -21,12 +24,17 @@ import androidx.compose.material3.Icon
- import androidx.compose.material3.IconButton
- import androidx.compose.material3.ListItem
- import androidx.compose.material3.ListItemDefaults
-+import androidx.compose.material3.OutlinedTextField
- import androidx.compose.material3.MaterialTheme
- import androidx.compose.material3.Scaffold
- import androidx.compose.material3.Switch
- import androidx.compose.material3.Text
-+import androidx.compose.material3.TextButton
- import androidx.compose.runtime.Composable
- import androidx.compose.runtime.getValue
-+import androidx.compose.runtime.setValue
-+import androidx.compose.runtime.remember
-+import androidx.compose.runtime.mutableStateOf
- import androidx.compose.ui.Modifier
- import androidx.compose.ui.res.stringResource
- import androidx.compose.ui.semantics.Role
-@@ -37,8 +45,17 @@ import androidx.hilt.navigation.compose.hiltViewModel
- import androidx.lifecycle.compose.collectAsStateWithLifecycle
- import app.marmalade.tts.R
- import app.marmalade.tts.install.EngineCatalog
-+import app.marmalade.tts.preprocessing.UserPronunciations
- import app.marmalade.tts.ui.MarmaladeFilterChip
- import app.marmalade.tts.ui.theme.depth
-+import android.widget.Toast
-+import androidx.activity.compose.rememberLauncherForActivityResult
-+import androidx.activity.result.contract.ActivityResultContracts
-+import androidx.compose.runtime.rememberCoroutineScope
-+import androidx.compose.ui.platform.LocalContext
-+import kotlinx.coroutines.Dispatchers
-+import kotlinx.coroutines.launch
-+import kotlinx.coroutines.withContext
+diff --git a/app/src/main/java/app/marmalade/tts/data/db/MarmaladeDb.kt b/app/src/main/java/app/marmalade/tts/data/db/MarmaladeDb.kt
+index 921ba71..d68b567 100644
+--- a/app/src/main/java/app/marmalade/tts/data/db/MarmaladeDb.kt
++++ b/app/src/main/java/app/marmalade/tts/data/db/MarmaladeDb.kt
+@@ -40,13 +40,26 @@ import androidx.sqlite.db.SupportSQLiteDatabase
+  * - v11: [MIGRATION_10_11] adds `voice_meta.sortOrder`.
+  * - v12: [MIGRATION_11_12] adds `voice_alias.expressiveness`.
+  * - v13: [MIGRATION_12_13] adds `voice_alias.sentencePauseMs`.
++ * - v14: [MIGRATION_13_14] adds the `voice_blend` table for user-created
++ *       Kokoro blends (weighted mixes of existing speakers). Additive
++ *       CREATE TABLE only — aliases, routes and every other table survive.
++ *       The rows are read by the startup collector in
++ *       [app.marmalade.tts.MarmaladeTtsApplication], which feeds
++ *       [app.marmalade.tts.data.KokoroDirectVoiceCatalog] and mirrors each
++ *       blend into `voice_meta` for the picker.
+  *
+  * Schemas are exported under `app/schemas/` so future versions can write
+  * migrations against the v4 hash without guesswork.
+  */
+ @Database(
+-    entities = [VoiceMeta::class, VoiceAlias::class, AppAliasMapping::class, Effect::class],
+-    version = 13,
++    entities = [
++        VoiceMeta::class,
++        VoiceAlias::class,
++        AppAliasMapping::class,
++        Effect::class,
++        VoiceBlend::class,
++    ],
++    version = 14,
+     exportSchema = true,
+ )
+ abstract class MarmaladeDb : RoomDatabase() {
+@@ -54,6 +67,7 @@ abstract class MarmaladeDb : RoomDatabase() {
+     abstract fun voiceAliasDao(): VoiceAliasDao
+     abstract fun appAliasMappingDao(): AppAliasMappingDao
+     abstract fun effectDao(): EffectDao
++    abstract fun voiceBlendDao(): VoiceBlendDao
+ }
  
- // -----------------------------------------------------------------------------
- // Advanced settings — a leaf detail screen off Settings (nav bar hidden).
-@@ -60,6 +77,7 @@ fun AdvancedSettingsScreen(
- ) {
-     val intraOpThreads by viewModel.intraOpThreads.collectAsStateWithLifecycle()
-     val showDeveloperEngines by viewModel.showDeveloperEngines.collectAsStateWithLifecycle()
-+    val pronunciations by viewModel.pronunciations.collectAsStateWithLifecycle()
- 
-     Scaffold(
-         // Nested-Scaffold inset handoff — see SpeakScreen for the full note.
-@@ -96,6 +114,15 @@ fun AdvancedSettingsScreen(
-                 onThreadsSelected = viewModel::setIntraOpThreads,
-             )
- 
-+            HorizontalDivider(color = MaterialTheme.depth.line)
-+
-+            PronunciationsSection(
-+                entries = pronunciations,
-+                onAdd = viewModel::addPronunciation,
-+                onRemove = viewModel::removePronunciation,
-+                onImport = viewModel::importPronunciations,
-+            )
-+
-             // Nothing for it to reveal in the Play build — see
-             // EngineCatalog.developerModeRevealsAnything.
-             if (EngineCatalog.developerModeRevealsAnything()) {
-@@ -261,3 +288,135 @@ private fun SectionHeader(label: String) {
-             ),
-     )
+ /**
+@@ -238,3 +252,27 @@ val MIGRATION_12_13: Migration = object : Migration(12, 13) {
+         db.execSQL("ALTER TABLE `voice_alias` ADD COLUMN `sentencePauseMs` INTEGER NOT NULL DEFAULT 0")
+     }
  }
 +
 +/**
-+ * Pronunciations — "say this word like that".
++ * v13 → v14: adds the `voice_blend` table (user-created Kokoro blends).
++ * Additive CREATE TABLE only, so every existing alias, per-app route and
++ * selection survives the upgrade; the table starts empty and the user creates
++ * blends from the voice picker. Covered by `Migration13To14Test`.
 + *
-+ * A respelling, not IPA: the replacement is ordinary text the engine phonemizes
-+ * as usual, so it works on every engine and needs no phoneme knowledge. An empty
-+ * "Say as" removes the word from speech, which is how running heads and page
-+ * furniture get dropped from a read-aloud book.
-+ *
-+ * Matching is whole-word and case-insensitive; the list is applied longest-first,
-+ * so "Dr Who" beats "Dr". See
-+ * [app.marmalade.tts.preprocessing.UserPronunciations].
++ * The CREATE TABLE statement is kept literally in sync with the exported
++ * schema at `app/schemas/.../14.json` — any change to [VoiceBlend] must update
++ * both.
 + */
-+@Composable
-+private fun PronunciationsSection(
-+    entries: List<UserPronunciations.Entry>,
-+    onAdd: (String, String) -> Unit,
-+    onRemove: (String) -> Unit,
-+    onImport: suspend (String) -> Int,
-+) {
-+    SectionHeader("Pronunciations")
-+
-+    Text(
-+        text = "Type a word, then how it should sound — " +
-+            "\"Hermione\" → \"Her-my-oh-nee\". Leave the second box empty to drop " +
-+            "the word from speech.",
-+        style = MaterialTheme.typography.bodySmall,
-+        color = MaterialTheme.colorScheme.onSurfaceVariant,
-+        modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-+    )
-+
-+    var word by remember { mutableStateOf("") }
-+    var sayAs by remember { mutableStateOf("") }
-+
-+    Row(
-+        modifier = Modifier
-+            .fillMaxWidth()
-+            .padding(horizontal = 16.dp, vertical = 4.dp),
-+        horizontalArrangement = Arrangement.spacedBy(8.dp),
-+    ) {
-+        OutlinedTextField(
-+            value = word,
-+            onValueChange = { word = it },
-+            label = { Text("Word") },
-+            singleLine = true,
-+            modifier = Modifier.weight(1f),
-+        )
-+        OutlinedTextField(
-+            value = sayAs,
-+            onValueChange = { sayAs = it },
-+            label = { Text("Say as") },
-+            singleLine = true,
-+            modifier = Modifier.weight(1f),
-+        )
-+    }
-+
-+    val context = LocalContext.current
-+    val scope = rememberCoroutineScope()
-+    // JSON (either shape) or a plain `word => replacement` list — see
-+    // PronunciationFile. OpenDocument so any provider works, and the file is
-+    // only ever read.
-+    val picker = rememberLauncherForActivityResult(
-+        ActivityResultContracts.OpenDocument(),
-+    ) { uri ->
-+        if (uri != null) {
-+            scope.launch {
-+                val text = withContext(Dispatchers.IO) {
-+                    runCatching {
-+                        context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
-+                    }.getOrNull()
-+                }
-+                val imported = if (text == null) -1 else onImport(text)
-+                Toast.makeText(
-+                    context,
-+                    when {
-+                        imported < 0 -> "Could not read that file"
-+                        imported == 0 -> "No entries found in that file"
-+                        else -> "Imported $imported"
-+                    },
-+                    Toast.LENGTH_SHORT,
-+                ).show()
-+            }
-+        }
-+    }
-+
-+    Row(
-+        modifier = Modifier.padding(horizontal = 16.dp),
-+        horizontalArrangement = Arrangement.spacedBy(8.dp),
-+    ) {
-+        TextButton(
-+            onClick = {
-+                onAdd(word, sayAs)
-+                word = ""
-+                sayAs = ""
-+            },
-+            enabled = word.isNotBlank(),
-+        ) {
-+            Text("Add")
-+        }
-+        TextButton(
-+            onClick = { picker.launch(arrayOf("application/json", "text/plain")) },
-+        ) {
-+            Text("Import from file")
-+        }
-+    }
-+
-+    if (entries.isEmpty()) {
-+        Text(
-+            text = "No entries yet.",
-+            style = MaterialTheme.typography.bodySmall,
-+            color = MaterialTheme.colorScheme.onSurfaceVariant,
-+            modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
-+        )
-+    }
-+
-+    entries.forEach { entry ->
-+        ListItem(
-+            headlineContent = { Text(entry.word) },
-+            supportingContent = {
-+                Text(if (entry.replacement.isEmpty()) "removed from speech" else entry.replacement)
-+            },
-+            trailingContent = {
-+                IconButton(onClick = { onRemove(entry.word) }) {
-+                    Icon(
-+                        imageVector = Icons.Filled.Delete,
-+                        contentDescription = "Remove ${entry.word}",
-+                    )
-+                }
-+            },
++val MIGRATION_13_14: Migration = object : Migration(13, 14) {
++    override fun migrate(db: SupportSQLiteDatabase) {
++        db.execSQL(
++            "CREATE TABLE IF NOT EXISTS `voice_blend` (" +
++                "`voiceKey` TEXT NOT NULL, " +
++                "`name` TEXT NOT NULL, " +
++                "`partsSpec` TEXT NOT NULL, " +
++                "`sortOrder` INTEGER NOT NULL, " +
++                "`createdAt` INTEGER NOT NULL, " +
++                "PRIMARY KEY(`voiceKey`))"
 +        )
 +    }
 +}
-diff --git a/app/src/main/java/app/marmalade/tts/ui/screen/SettingsViewModel.kt b/app/src/main/java/app/marmalade/tts/ui/screen/SettingsViewModel.kt
-index b087d2d..333c37a 100644
---- a/app/src/main/java/app/marmalade/tts/ui/screen/SettingsViewModel.kt
-+++ b/app/src/main/java/app/marmalade/tts/ui/screen/SettingsViewModel.kt
-@@ -5,6 +5,8 @@ import androidx.lifecycle.viewModelScope
- import app.marmalade.tts.BuildConfig
- import app.marmalade.tts.audio.SpeechPlayer
- import app.marmalade.tts.data.SettingsRepository
-+import app.marmalade.tts.preprocessing.PronunciationFile
-+import app.marmalade.tts.preprocessing.UserPronunciations
- import app.marmalade.tts.service.KeepaliveCoordinator
- import app.marmalade.tts.service.KeepaliveMode
- import app.marmalade.tts.ui.theme.ThemePreset
-@@ -13,6 +15,7 @@ import javax.inject.Inject
- import kotlinx.coroutines.flow.SharingStarted
- import kotlinx.coroutines.flow.StateFlow
- import kotlinx.coroutines.flow.map
-+import kotlinx.coroutines.flow.first
- import kotlinx.coroutines.flow.stateIn
- import kotlinx.coroutines.launch
- 
-@@ -113,6 +116,49 @@ class SettingsViewModel @Inject constructor(
-      * Whether the legacy sherpa engines are shown in the engine lists.
-      * Defaults to [BuildConfig.DEBUG] until the first DataStore emission.
-      */
-+    /** User pronunciations, for the editor in Advanced settings. */
-+    val pronunciations: StateFlow<List<UserPronunciations.Entry>> = settings.pronunciations
-+        .stateIn(
-+            scope = viewModelScope,
-+            started = SharingStarted.WhileSubscribed(STOP_TIMEOUT_MS),
-+            initialValue = emptyList(),
-+        )
-+
-+    /**
-+     * Add or replace the entry for [word]. An empty [replacement] is kept as-is:
-+     * it means "drop this word from speech".
-+     */
-+    fun addPronunciation(word: String, replacement: String) {
-+        val clean = word.trim()
-+        if (clean.isEmpty()) return
-+        viewModelScope.launch {
-+            val current = settings.pronunciations.first()
-+                .filterNot { it.word.equals(clean, ignoreCase = true) }
-+            settings.setPronunciations(current + UserPronunciations.Entry(clean, replacement.trim()))
-+        }
-+    }
-+
-+    /**
-+     * Import entries from a picked file's text (JSON or `word => replacement`
-+     * lines). Imported entries replace same-word existing ones. Returns how many
-+     * entries the file contributed, so the caller can say so.
-+     */
-+    suspend fun importPronunciations(text: String): Int {
-+        val imported = PronunciationFile.parse(text)
-+        if (imported.isEmpty()) return 0
-+        val current = settings.pronunciations.first()
-+        settings.setPronunciations(UserPronunciations.merge(current, imported))
-+        return imported.size
-+    }
-+
-+    /** Drop the entry for [word]. */
-+    fun removePronunciation(word: String) {
-+        viewModelScope.launch {
-+            val current = settings.pronunciations.first()
-+            settings.setPronunciations(current.filterNot { it.word.equals(word, ignoreCase = true) })
-+        }
-+    }
-+
-     val showDeveloperEngines: StateFlow<Boolean> = settings.showDeveloperEngines
-         .stateIn(
-             scope = viewModelScope,
-diff --git a/app/src/test/java/app/marmalade/tts/data/KokoroBlendVoicesTest.kt b/app/src/test/java/app/marmalade/tts/data/KokoroBlendVoicesTest.kt
+diff --git a/app/src/main/java/app/marmalade/tts/data/db/VoiceBlend.kt b/app/src/main/java/app/marmalade/tts/data/db/VoiceBlend.kt
 new file mode 100644
-index 0000000..ec12f50
+index 0000000..05ee99e
 --- /dev/null
-+++ b/app/src/test/java/app/marmalade/tts/data/KokoroBlendVoicesTest.kt
-@@ -0,0 +1,105 @@
-+package app.marmalade.tts.data
++++ b/app/src/main/java/app/marmalade/tts/data/db/VoiceBlend.kt
+@@ -0,0 +1,41 @@
++package app.marmalade.tts.data.db
 +
-+import app.marmalade.tts.engine.kokoro.KokoroDirectEngine
-+import org.junit.Assert.assertEquals
-+import org.junit.Assert.assertNotNull
-+import org.junit.Assert.assertNull
-+import org.junit.Assert.assertTrue
-+import org.junit.Test
++import androidx.room.Entity
++import androidx.room.PrimaryKey
 +
 +/**
-+ * Blended voices: a blend is offered by the picker, is not a speaker in
-+ * `voices.bin`, and every one of its parents is.
++ * A blend the user created in the app: two to four Kokoro speakers mixed at
++ * the given weights, under a name they chose.
 + *
-+ * Runs on the JVM, so a broken blend entry fails the build before an APK is
-+ * made. What it cannot check is how a blend sounds.
++ * This is the user-owned twin of the hardcoded presets in
++ * [app.marmalade.tts.data.KokoroDirectVoiceCatalog.blends]. The engine treats
++ * both the same way — a blend is a weighted style row over real speakers — so
++ * the only thing this table adds is "which blends exist".
++ *
++ * @property voiceKey  The engine-side key, `"my_<slug>"` (see
++ *                     [app.marmalade.tts.data.BlendSpec.keyFor]). It is the
++ *                     part after `:` in the voice id the picker and the
++ *                     Android TTS API use, so it must stay stable across
++ *                     renames — editing a blend's name keeps its key, which
++ *                     keeps every alias and the default-voice selection
++ *                     pointing at it.
++ * @property name       The label the user typed, shown in the picker.
++ * @property partsSpec  Parent weights, encoded by
++ *                     [app.marmalade.tts.data.BlendSpec.encode] as
++ *                     `"af_bella:0.7|af_nicole:0.3"`. A delimited string
++ *                     rather than JSON: the codec is plain Kotlin, so it is
++ *                     unit-testable on the JVM (org.json is a stub there).
++ * @property sortOrder  Position in the picker's Kokoro list. Blends sort after
++ *                     the speakers and the built-in presets; the repository
++ *                     assigns it once at creation so a rename can't reorder
++ *                     the list.
++ * @property createdAt  Epoch ms — tie-break ordering and "newest last".
 + */
-+class KokoroBlendVoicesTest {
++@Entity(tableName = "voice_blend")
++data class VoiceBlend(
++    @PrimaryKey val voiceKey: String,
++    val name: String,
++    val partsSpec: String,
++    val sortOrder: Int,
++    val createdAt: Long,
++)
+diff --git a/app/src/main/java/app/marmalade/tts/data/db/VoiceBlendDao.kt b/app/src/main/java/app/marmalade/tts/data/db/VoiceBlendDao.kt
+new file mode 100644
+index 0000000..b5d1d29
+--- /dev/null
++++ b/app/src/main/java/app/marmalade/tts/data/db/VoiceBlendDao.kt
+@@ -0,0 +1,37 @@
++package app.marmalade.tts.data.db
 +
-+    @Test
-+    fun `every blend is offered by the picker list`() {
-+        val seeded = KokoroDirectVoiceCatalog.blendVoices.map { it.id.substringAfter(':') }.toSet()
-+        for (key in KokoroDirectVoiceCatalog.blends.keys) {
-+            assertTrue("$key is missing from blendVoices", key in seeded)
-+        }
-+    }
++import androidx.room.Dao
++import androidx.room.Insert
++import androidx.room.OnConflictStrategy
++import androidx.room.Query
++import kotlinx.coroutines.flow.Flow
 +
++/**
++ * Room DAO for [VoiceBlend] rows.
++ *
++ * [getAll] is the single source the app's startup collector watches: it pushes
++ * every row into [app.marmalade.tts.data.KokoroDirectVoiceCatalog]'s user-blend
++ * registry and mirrors them into `voice_meta` for the picker, so creating,
++ * editing or deleting a blend needs no other write path.
++ *
++ * There are no built-ins in this table — the five presets live in the catalog
++ * code — so nothing here needs the `isBuiltin` guards [EffectDao] carries.
++ */
++@Dao
++interface VoiceBlendDao {
++
++    @Query("SELECT * FROM voice_blend ORDER BY sortOrder, createdAt")
++    fun getAll(): Flow<List<VoiceBlend>>
++
++    @Query("SELECT * FROM voice_blend ORDER BY sortOrder, createdAt")
++    suspend fun getAllOnce(): List<VoiceBlend>
++
++    @Query("SELECT * FROM voice_blend WHERE voiceKey = :voiceKey LIMIT 1")
++    suspend fun findById(voiceKey: String): VoiceBlend?
++
++    @Insert(onConflict = OnConflictStrategy.REPLACE)
++    suspend fun upsert(blend: VoiceBlend)
++
++    @Query("DELETE FROM voice_blend WHERE voiceKey = :voiceKey")
++    suspend fun deleteById(voiceKey: String)
++}
+diff --git a/app/src/main/java/app/marmalade/tts/di/AppModule.kt b/app/src/main/java/app/marmalade/tts/di/AppModule.kt
+index 910dd8d..2c88c15 100644
+--- a/app/src/main/java/app/marmalade/tts/di/AppModule.kt
++++ b/app/src/main/java/app/marmalade/tts/di/AppModule.kt
+@@ -11,6 +11,7 @@ import app.marmalade.tts.audio.SpeechPlayer
+ import app.marmalade.tts.audio.Synthesizer
+ import app.marmalade.tts.data.db.AppAliasMappingDao
+ import app.marmalade.tts.data.db.EffectDao
++import app.marmalade.tts.data.db.MIGRATION_13_14
+ import app.marmalade.tts.data.db.MIGRATION_2_3
+ import app.marmalade.tts.data.db.MIGRATION_3_4
+ import app.marmalade.tts.data.db.MIGRATION_4_5
+@@ -23,6 +24,7 @@ import app.marmalade.tts.data.db.MIGRATION_11_12
+ import app.marmalade.tts.data.db.MIGRATION_12_13
+ import app.marmalade.tts.data.db.MarmaladeDb
+ import app.marmalade.tts.data.db.VoiceAliasDao
++import app.marmalade.tts.data.db.VoiceBlendDao
+ import app.marmalade.tts.data.db.VoiceMetaDao
+ import app.marmalade.tts.engine.EngineRegistry
+ import app.marmalade.tts.data.cloud.CloudJsonHttp
+@@ -86,7 +88,7 @@ object AppModule {
+             // MIGRATION_3_4 (additive CREATE TABLE only — no other tables
+             // touched). Fallback stays as a belt-and-braces option for any
+             // future hash drift.
+-            .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13)
++            .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_10_11, MIGRATION_11_12, MIGRATION_12_13, MIGRATION_13_14)
+             // v10 re-keyed voice_alias from its display name to a UUID and
+             // repointed every reference at it. A migration for that is four
+             // statements of correlated-subquery SQL whose failure mode is
+@@ -110,6 +112,10 @@ object AppModule {
+     @Singleton
+     fun provideEffectDao(db: MarmaladeDb): EffectDao = db.effectDao()
+ 
++    @Provides
++    @Singleton
++    fun provideVoiceBlendDao(db: MarmaladeDb): VoiceBlendDao = db.voiceBlendDao()
++
+     @Provides
+     @Singleton
+     fun provideVoiceAliasDao(db: MarmaladeDb): VoiceAliasDao = db.voiceAliasDao()
+diff --git a/app/src/main/java/app/marmalade/tts/ui/AppRoot.kt b/app/src/main/java/app/marmalade/tts/ui/AppRoot.kt
+index ce41a81..0f73e00 100644
+--- a/app/src/main/java/app/marmalade/tts/ui/AppRoot.kt
++++ b/app/src/main/java/app/marmalade/tts/ui/AppRoot.kt
+@@ -54,6 +54,8 @@ import app.marmalade.tts.ui.reader.ReaderViewModel
+ import app.marmalade.tts.ui.screen.AdvancedSettingsScreen
+ import app.marmalade.tts.ui.screen.AliasScreen
+ import app.marmalade.tts.ui.screen.BenchmarkScreen
++import app.marmalade.tts.ui.screen.BlendEditorScreen
++import app.marmalade.tts.ui.screen.BlendEditorViewModel
+ import app.marmalade.tts.ui.screen.EffectEditorScreen
+ import app.marmalade.tts.ui.screen.EffectEditorViewModel
+ import app.marmalade.tts.ui.screen.EffectsScreen
+@@ -160,6 +162,23 @@ object Routes {
+     fun effectEditorDuplicate(id: String): String =
+         "$EffectEditor?dupeId=${Uri.encode(id)}"
+ 
 +    /**
-+     * [KokoroDirectVoiceCatalog.voices] is the speaker table: every entry has a
-+     * `voices.bin` row whose index is its sortOrder. Blends must not leak into
-+     * it, or that invariant (and the ordering test that guards it) breaks.
++     * Blend editor — build a Kokoro voice out of two to four speakers. Reached
++     * from the voice picker's create action, or from "Your blends" inside the
++     * editor itself (which reopens the same route with the key set).
++     *
++     * The blend key is a **query** arg: the editor opens with no key at all for
++     * a new blend, and one route for both keeps the nav graph flat.
 +     */
-+    @Test
-+    fun `blends stay out of the speaker list`() {
-+        for (voice in KokoroDirectVoiceCatalog.voices) {
-+            val key = voice.id.substringAfter(':')
-+            assertTrue("$key is a blend and must not be in voices", !KokoroDirectVoiceCatalog.isBlend(key))
-+            assertEquals(voice.sortOrder, KokoroDirectVoiceCatalog.speakerIdFor(key))
-+        }
-+    }
++    const val BlendEditor = "blend_editor"
 +
-+    @Test
-+    fun `a blend is not a speaker row`() {
-+        for (key in KokoroDirectVoiceCatalog.blends.keys) {
-+            assertEquals("$key must not index voices.bin", -1, KokoroDirectVoiceCatalog.speakerIdFor(key))
-+        }
-+    }
++    /** Blank-create route. */
++    fun blendEditorCreate(): String = BlendEditor
 +
-+    @Test
-+    fun `every blend parent is a real speaker`() {
-+        for ((key, parts) in KokoroDirectVoiceCatalog.blends) {
-+            assertTrue("$key has no parents", parts.isNotEmpty())
-+            for (parent in parts.keys) {
-+                assertTrue(
-+                    "$key's parent '$parent' is not a speaker",
-+                    KokoroDirectVoiceCatalog.speakerIdFor(parent) >= 0,
++    /** Edit an existing blend; the key survives a rename. */
++    fun blendEditorEdit(voiceKey: String): String =
++        "$BlendEditor?${BlendEditorViewModel.ARG_EDIT_KEY}=${Uri.encode(voiceKey)}"
++
+     /** Detail screen for one engine. Use [engineDetail] to build the concrete route. */
+     const val EngineDetail = "engine"
+ 
+@@ -375,6 +394,8 @@ fun AppRoot(
+         // ("effect_editor?editId={editId}&dupeId={dupeId}"), so match the
+         // family by prefix rather than exact string.
+         currentRoute?.startsWith(Routes.EffectEditor) != true &&
++        // Same reason: the blend editor's template carries ?editKey=.
++        currentRoute?.startsWith(Routes.BlendEditor) != true &&
+         // Same reason: the reader's route template carries ?url=&text=.
+         currentRoute?.startsWith(Routes.Reader) != true
+ 
+@@ -506,6 +527,22 @@ fun AppRoot(
+                 VoicePickerScreen(
+                     onBack = { navController.popBackStack() },
+                     onVoiceSelected = { navController.popBackStack() },
++                    onCreateBlend = { navController.navigate(Routes.blendEditorCreate()) },
 +                )
 +            }
-+        }
-+    }
++            composable(
++                route = "${Routes.BlendEditor}?${BlendEditorViewModel.ARG_EDIT_KEY}={${BlendEditorViewModel.ARG_EDIT_KEY}}",
++                arguments = listOf(
++                    navArgument(BlendEditorViewModel.ARG_EDIT_KEY) {
++                        type = NavType.StringType
++                        nullable = true
++                        defaultValue = null
++                    },
++                ),
++            ) {
++                BlendEditorScreen(
++                    onBack = { navController.popBackStack() },
++                    onEditBlend = { key -> navController.navigate(Routes.blendEditorEdit(key)) },
+                 )
+             }
+             composable(Routes.Engines) {
+diff --git a/app/src/main/java/app/marmalade/tts/ui/screen/BlendEditorScreen.kt b/app/src/main/java/app/marmalade/tts/ui/screen/BlendEditorScreen.kt
+new file mode 100644
+index 0000000..081301f
+--- /dev/null
++++ b/app/src/main/java/app/marmalade/tts/ui/screen/BlendEditorScreen.kt
+@@ -0,0 +1,424 @@
++package app.marmalade.tts.ui.screen
 +
-+    @Test
-+    fun `blend weights are positive`() {
-+        for ((key, parts) in KokoroDirectVoiceCatalog.blends) {
-+            for ((parent, weight) in parts) {
-+                assertTrue("$key's weight for $parent must be > 0", weight > 0f)
++import androidx.annotation.StringRes
++import androidx.compose.foundation.clickable
++import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.Spacer
++import androidx.compose.foundation.layout.WindowInsets
++import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.height
++import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.layout.width
++import androidx.compose.foundation.rememberScrollState
++import androidx.compose.foundation.verticalScroll
++import androidx.compose.material.icons.Icons
++import androidx.compose.material.icons.automirrored.filled.ArrowBack
++import androidx.compose.material.icons.filled.Add
++import androidx.compose.material.icons.filled.Delete
++import androidx.compose.material.icons.filled.PlayArrow
++import androidx.compose.material3.AlertDialog
++import androidx.compose.material3.Button
++import androidx.compose.material3.CenterAlignedTopAppBar
++import androidx.compose.material3.CircularProgressIndicator
++import androidx.compose.material3.ExperimentalMaterial3Api
++import androidx.compose.material3.Icon
++import androidx.compose.material3.IconButton
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.OutlinedButton
++import androidx.compose.material3.OutlinedTextField
++import androidx.compose.material3.Scaffold
++import androidx.compose.material3.Slider
++import androidx.compose.material3.Text
++import androidx.compose.material3.TextButton
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.saveable.rememberSaveable
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.res.stringResource
++import androidx.compose.ui.semantics.contentDescription
++import androidx.compose.ui.semantics.heading
++import androidx.compose.ui.semantics.semantics
++import androidx.compose.ui.semantics.stateDescription
++import androidx.compose.ui.text.font.FontWeight
++import androidx.compose.ui.unit.dp
++import androidx.hilt.navigation.compose.hiltViewModel
++import androidx.lifecycle.compose.collectAsStateWithLifecycle
++import app.marmalade.tts.R
++import app.marmalade.tts.data.BlendSpec
++import app.marmalade.tts.data.KokoroDirectVoiceCatalog
++import app.marmalade.tts.data.db.VoiceBlend
++import app.marmalade.tts.data.db.VoiceMeta
++import app.marmalade.tts.ui.components.MarmaladeCard
++import app.marmalade.tts.ui.components.marmaladeSliderColors
++
++// -----------------------------------------------------------------------------
++//   BlendEditorScreen — build a Kokoro blend (a detail route; AppRoot hides the
++//   bottom nav bar while it's open).
++//
++//   reads:  BlendEditorViewModel.state  ──► name field + one card per parent
++//           BlendEditorViewModel.speakers / savedBlends
++//   writes: onNameChange / setParentVoice / setWeight / addParent /
++//           removeParent / preview / save / delete
++//
++//   Save (top bar) persists and pops back to the picker, where the new blend is
++//   a normal row: tapping it makes it the default voice. "Your blends" at the
++//   bottom reopens one for editing, which is also the only way to delete one.
++// -----------------------------------------------------------------------------
++
++@OptIn(ExperimentalMaterial3Api::class)
++@Composable
++fun BlendEditorScreen(
++    onBack: () -> Unit,
++    onEditBlend: (String) -> Unit,
++    viewModel: BlendEditorViewModel = hiltViewModel(),
++) {
++    val state by viewModel.state.collectAsStateWithLifecycle()
++    val speakers by viewModel.speakers.collectAsStateWithLifecycle()
++    val savedBlends by viewModel.savedBlends.collectAsStateWithLifecycle()
++    var confirmDelete by rememberSaveable { mutableStateOf(false) }
++
++    Scaffold(
++        contentWindowInsets = WindowInsets(0),
++        topBar = {
++            CenterAlignedTopAppBar(
++                title = {
++                    Text(
++                        stringResource(
++                            if (state.isEdit) R.string.blend_title_edit else R.string.blend_title_new,
++                        ),
++                        modifier = Modifier.semantics { heading() },
++                    )
++                },
++                windowInsets = WindowInsets(0),
++                navigationIcon = {
++                    IconButton(onClick = onBack) {
++                        Icon(
++                            Icons.AutoMirrored.Filled.ArrowBack,
++                            contentDescription = stringResource(R.string.blend_back),
++                        )
++                    }
++                },
++                actions = {
++                    TextButton(onClick = { viewModel.save(onSaved = { onBack() }) }) {
++                        Text(stringResource(R.string.blend_save))
++                    }
++                },
++            )
++        },
++    ) { innerPadding ->
++        if (!state.loaded) {
++            Box(
++                modifier = Modifier
++                    .fillMaxSize()
++                    .padding(innerPadding),
++                contentAlignment = Alignment.Center,
++            ) { CircularProgressIndicator() }
++            return@Scaffold
++        }
++
++        Column(
++            modifier = Modifier
++                .fillMaxSize()
++                .padding(innerPadding)
++                .verticalScroll(rememberScrollState())
++                .padding(16.dp),
++            verticalArrangement = Arrangement.spacedBy(12.dp),
++        ) {
++            val nameError = state.error == BlendSpec.Error.NameBlank
++            OutlinedTextField(
++                value = state.name,
++                onValueChange = viewModel::onNameChange,
++                label = { Text(stringResource(R.string.blend_name)) },
++                singleLine = true,
++                isError = nameError,
++                supportingText = if (nameError) {
++                    {
++                        Text(
++                            stringResource(R.string.blend_name_error),
++                            color = MaterialTheme.colorScheme.error,
++                        )
++                    }
++                } else {
++                    null
++                },
++                modifier = Modifier.fillMaxWidth(),
++            )
++
++            Text(
++                text = stringResource(R.string.blend_parents),
++                style = MaterialTheme.typography.titleSmall,
++                fontWeight = FontWeight.SemiBold,
++                modifier = Modifier.semantics { heading() },
++            )
++            Text(
++                text = stringResource(R.string.blend_parents_help),
++                style = MaterialTheme.typography.bodySmall,
++                color = MaterialTheme.colorScheme.onSurfaceVariant,
++            )
++
++            val percentages = BlendSpec.percentages(state.parents.map { it.voiceKey to it.weight })
++            state.parents.forEachIndexed { index, parent ->
++                ParentCard(
++                    voiceKey = parent.voiceKey,
++                    weight = parent.weight,
++                    percent = percentages.getOrElse(index) { 0 },
++                    speakers = speakers,
++                    canRemove = state.parents.size > BlendSpec.MIN_PARENTS,
++                    onPickVoice = { key -> viewModel.setParentVoice(index, key) },
++                    onWeightChange = { weight -> viewModel.setWeight(index, weight) },
++                    onRemove = { viewModel.removeParent(index) },
++                )
++            }
++
++            if (state.parents.size < BlendSpec.MAX_PARENTS) {
++                OutlinedButton(onClick = viewModel::addParent, modifier = Modifier.fillMaxWidth()) {
++                    Icon(Icons.Filled.Add, contentDescription = null)
++                    Spacer(Modifier.width(8.dp))
++                    Text(stringResource(R.string.blend_add_parent))
++                }
++            }
++
++            // Any error other than the name one belongs here, under the mix it
++            // is about rather than under the name field.
++            val mixError = state.error?.takeIf { it != BlendSpec.Error.NameBlank }
++            if (mixError != null) {
++                Text(
++                    text = stringResource(blendErrorRes(mixError)),
++                    style = MaterialTheme.typography.bodySmall,
++                    color = MaterialTheme.colorScheme.error,
++                )
++            }
++
++            Spacer(Modifier.height(4.dp))
++
++            val previewText = stringResource(R.string.blend_preview_text)
++            if (state.previewing) {
++                OutlinedButton(
++                    onClick = { viewModel.preview(previewText) },
++                    modifier = Modifier.fillMaxWidth(),
++                ) { Text(stringResource(R.string.blend_stop)) }
++            } else {
++                Button(
++                    onClick = { viewModel.preview(previewText) },
++                    modifier = Modifier.fillMaxWidth(),
++                ) {
++                    Icon(Icons.Filled.PlayArrow, contentDescription = null)
++                    Spacer(Modifier.width(8.dp))
++                    Text(stringResource(R.string.blend_preview))
++                }
++            }
++            if (state.previewError != null) {
++                Text(
++                    text = state.previewError.orEmpty(),
++                    style = MaterialTheme.typography.bodySmall,
++                    color = MaterialTheme.colorScheme.error,
++                )
++            }
++
++            if (state.isEdit) {
++                OutlinedButton(
++                    onClick = { confirmDelete = true },
++                    modifier = Modifier.fillMaxWidth(),
++                ) {
++                    Icon(Icons.Filled.Delete, contentDescription = null)
++                    Spacer(Modifier.width(8.dp))
++                    Text(stringResource(R.string.blend_delete))
++                }
++            }
++
++            if (savedBlends.isNotEmpty()) {
++                Text(
++                    text = stringResource(R.string.blend_saved_blends),
++                    style = MaterialTheme.typography.titleSmall,
++                    fontWeight = FontWeight.SemiBold,
++                    modifier = Modifier
++                        .padding(top = 8.dp)
++                        .semantics { heading() },
++                )
++                for (blend in savedBlends) {
++                    SavedBlendRow(blend = blend, onClick = { onEditBlend(blend.voiceKey) })
++                }
 +            }
 +        }
 +    }
 +
-+    /**
-+     * The generator statistics are fitted coefficients, not averages: `var` is a
-+     * linear model and the gain is `scale / sqrt(var + eps)`. Interpolating two
-+     * voices' tables cancels the variance towards zero and the gain explodes —
-+     * on device that is full-scale static, which is why a blend borrows the
-+     * heaviest parent's table whole.
-+     */
-+    @Test
-+    fun `a blend takes its statistics from the heaviest parent`() {
-+        assertEquals("af_bella", KokoroDirectVoiceCatalog.blendStatsParent("af_mynicole"))
-+        assertEquals("af_nicole", KokoroDirectVoiceCatalog.blendStatsParent("af_nicole_strong"))
-+        assertEquals("af_nicole", KokoroDirectVoiceCatalog.blendStatsParent("af_nicole_medium"))
-+        assertEquals("bf_emma", KokoroDirectVoiceCatalog.blendStatsParent("bf_ember"))
-+        assertEquals("af_bella", KokoroDirectVoiceCatalog.blendStatsParent("af_bellaclone"))
-+        assertNull(KokoroDirectVoiceCatalog.blendStatsParent("af_bella"))
-+    }
-+
-+    @Test
-+    fun `blendParts returns null for a speaker`() {
-+        assertNull(KokoroDirectVoiceCatalog.blendParts("af_bella"))
-+        assertNotNull(KokoroDirectVoiceCatalog.blendParts("af_mynicole"))
-+    }
-+
-+    /**
-+     * The generator statistics are per speaker: if a blend leaked into this list
-+     * the bundle would be judged incomplete, because no `genstats/af_mynicole.bin`
-+     * exists. [KokoroDirectEngine.CATALOG_VOICE_KEYS] filters blends out.
-+     */
-+    @Test
-+    fun `genstats keys hold only real speakers`() {
-+        for (key in KokoroDirectEngine.CATALOG_VOICE_KEYS) {
-+            assertTrue("$key is a blend and must not need genstats", !KokoroDirectVoiceCatalog.isBlend(key))
-+            assertTrue("$key has no speaker row", KokoroDirectVoiceCatalog.speakerIdFor(key) >= 0)
-+        }
++    if (confirmDelete) {
++        AlertDialog(
++            onDismissRequest = { confirmDelete = false },
++            title = { Text(stringResource(R.string.blend_delete_title, state.name)) },
++            text = { Text(stringResource(R.string.blend_delete_message)) },
++            confirmButton = {
++                TextButton(
++                    onClick = {
++                        confirmDelete = false
++                        viewModel.delete(onDeleted = onBack)
++                    },
++                ) { Text(stringResource(R.string.blend_delete_confirm)) }
++            },
++            dismissButton = {
++                TextButton(onClick = { confirmDelete = false }) {
++                    Text(stringResource(R.string.blend_cancel))
++                }
++            },
++        )
 +    }
 +}
-diff --git a/app/src/test/java/app/marmalade/tts/preprocessing/PronunciationFileTest.kt b/app/src/test/java/app/marmalade/tts/preprocessing/PronunciationFileTest.kt
-new file mode 100644
-index 0000000..5fc6fde
---- /dev/null
-+++ b/app/src/test/java/app/marmalade/tts/preprocessing/PronunciationFileTest.kt
-@@ -0,0 +1,83 @@
-+package app.marmalade.tts.preprocessing
-+
-+import app.marmalade.tts.preprocessing.UserPronunciations.Entry
-+import org.junit.Assert.assertEquals
-+import org.junit.Test
-+import org.junit.runner.RunWith
-+import org.robolectric.RobolectricTestRunner
-+import org.robolectric.annotation.Config
 +
 +/**
-+ * Reading a pronunciation list from a file the user picked: both JSON shapes,
-+ * the plain `word => replacement` list, and the empty replacement that removes
-+ * a word.
-+ *
-+ * Robolectric because org.json is Android's, not the JDK's — same as
-+ * [app.marmalade.tts.audio.EffectBlockJsonTest].
++ * One parent of the mix: which speaker, and how heavy. Tapping the speaker name
++ * opens the picker dialog; the slider sets the weight and the percentage beside
++ * it shows what that weight works out to once the mix is normalised.
 + */
-+@RunWith(RobolectricTestRunner::class)
-+@Config(sdk = [34])
-+class PronunciationFileTest {
++@Composable
++private fun ParentCard(
++    voiceKey: String,
++    weight: Float,
++    percent: Int,
++    speakers: List<VoiceMeta>,
++    canRemove: Boolean,
++    onPickVoice: (String) -> Unit,
++    onWeightChange: (Float) -> Unit,
++    onRemove: () -> Unit,
++) {
++    var showPicker by rememberSaveable { mutableStateOf(false) }
++    val displayName = speakers.firstOrNull { it.id == KokoroDirectVoiceCatalog.voiceId(voiceKey) }
++        ?.displayName
++        ?: KokoroDirectVoiceCatalog.bareName(voiceKey)
 +
-+    @Test
-+    fun `object map`() {
-+        val json = """{"Hermione":"Her-my-oh-nee","Worcester":"Wuster","Chapter":""}"""
-+        assertEquals(
-+            listOf(
-+                Entry("Hermione", "Her-my-oh-nee"),
-+                Entry("Worcester", "Wuster"),
-+                Entry("Chapter", ""),
-+            ),
-+            PronunciationFile.parse(json),
-+        )
-+    }
++    MarmaladeCard(modifier = Modifier.fillMaxWidth()) {
++        Column(modifier = Modifier.padding(12.dp)) {
++            Row(verticalAlignment = Alignment.CenterVertically) {
++                Column(
++                    modifier = Modifier
++                        .weight(1f)
++                        .clickable { showPicker = true }
++                        .padding(vertical = 4.dp),
++                ) {
++                    Text(
++                        text = displayName,
++                        style = MaterialTheme.typography.titleMedium,
++                        fontWeight = FontWeight.Medium,
++                    )
++                    Text(
++                        text = stringResource(R.string.blend_change_voice),
++                        style = MaterialTheme.typography.bodySmall,
++                        color = MaterialTheme.colorScheme.onSurfaceVariant,
++                    )
++                }
++                IconButton(onClick = onRemove, enabled = canRemove) {
++                    Icon(
++                        Icons.Filled.Delete,
++                        contentDescription = stringResource(R.string.blend_remove_parent, displayName),
++                    )
++                }
++            }
 +
-+    @Test
-+    fun `array of objects, with alternative keys`() {
-+        val json = """[{"word":"Hermione","replacement":"Her-my-oh-nee"},
-+                       {"term":"Worcester","sayAs":"Wuster"}]"""
-+        assertEquals(
-+            listOf(Entry("Hermione", "Her-my-oh-nee"), Entry("Worcester", "Wuster")),
-+            PronunciationFile.parse(json),
-+        )
-+    }
-+
-+    @Test
-+    fun `array of pairs`() {
-+        assertEquals(
-+            listOf(Entry("Hermione", "Her-my-oh-nee"), Entry("Chapter", "")),
-+            PronunciationFile.parse("""[["Hermione","Her-my-oh-nee"],["Chapter",""]]"""),
-+        )
-+    }
-+
-+    @Test
-+    fun `plain text list falls through`() {
-+        assertEquals(
-+            listOf(Entry("Hermione", "Her-my-oh-nee"), Entry("Chapter", "")),
-+            PronunciationFile.parse("Hermione => Her-my-oh-nee\nChapter =>"),
-+        )
-+    }
-+
-+    @Test
-+    fun `junk yields no entries instead of throwing`() {
-+        assertEquals(emptyList<Entry>(), PronunciationFile.parse("not json at all"))
-+        assertEquals(emptyList<Entry>(), PronunciationFile.parse(""))
-+        assertEquals(emptyList<Entry>(), PronunciationFile.parse("[{\"word\":\"\"}]"))
-+    }
-+
-+    @Test
-+    fun `import merges, replacing the same word and keeping order`() {
-+        val existing = listOf(Entry("Hermione", "old"), Entry("St", "Saint"))
-+        val imported = listOf(Entry("hermione", "Her-my-oh-nee"), Entry("Nguyen", "Win"))
-+        assertEquals(
-+            listOf(Entry("hermione", "Her-my-oh-nee"), Entry("St", "Saint"), Entry("Nguyen", "Win")),
-+            UserPronunciations.merge(existing, imported),
-+        )
-+    }
-+
-+    @Test
-+    fun `importing nothing changes nothing`() {
-+        val existing = listOf(Entry("St", "Saint"))
-+        assertEquals(existing, UserPronunciations.merge(existing, emptyList()))
-+    }
-+}
-diff --git a/app/src/test/java/app/marmalade/tts/preprocessing/UserPronunciationsTest.kt b/app/src/test/java/app/marmalade/tts/preprocessing/UserPronunciationsTest.kt
-new file mode 100644
-index 0000000..aa03290
---- /dev/null
-+++ b/app/src/test/java/app/marmalade/tts/preprocessing/UserPronunciationsTest.kt
-@@ -0,0 +1,90 @@
-+package app.marmalade.tts.preprocessing
-+
-+import app.marmalade.tts.preprocessing.UserPronunciations.Entry
-+import org.junit.Assert.assertEquals
-+import org.junit.Test
-+
-+/**
-+ * User pronunciations: whole-word, case-insensitive, longest-first, and an
-+ * empty replacement removes the word.
-+ *
-+ * Pure JVM — no engine, no device — so a broken matcher fails the build rather
-+ * than shipping a book that reads a word wrong in a hundred places.
-+ */
-+class UserPronunciationsTest {
-+
-+    private fun apply(text: String, vararg pairs: Pair<String, String>): String =
-+        UserPronunciations.apply(text, pairs.map { Entry(it.first, it.second) })
-+
-+    @Test
-+    fun `replaces a whole word only`() {
-+        // "Stone" must not be touched; the standalone "St" must be.
-+        assertEquals("Stone and Saint", apply("Stone and St", "St" to "Saint"))
-+        assertEquals("Saint", apply("St", "St" to "Saint"))
-+    }
-+
-+    @Test
-+    fun `matches case-insensitively`() {
-+        assertEquals("Wuster", apply("Worcester", "worcester" to "Wuster"))
-+        assertEquals("Wuster", apply("WORCESTER", "Worcester" to "Wuster"))
-+    }
-+
-+    @Test
-+    fun `longest entry wins`() {
-+        assertEquals("Mister Who", apply("Dr Who", "Dr" to "Doctor", "Dr Who" to "Mister Who"))
-+    }
-+
-+    @Test
-+    fun `an empty replacement removes the word`() {
-+        // The trailing space is left for the caller's whitespace collapse, which
-+        // Preprocessor.apply already runs — see the module note there.
-+        assertEquals("Chapter ", apply("Chapter 1", "1" to ""))
-+        assertEquals("The end.", apply("The end.", "x" to ""))
-+    }
-+
-+    @Test
-+    fun `removing a word tidies the space before punctuation`() {
-+        assertEquals("Well, then.", apply("Well , then.", "," to ","))
-+    }
-+
-+    @Test
-+    fun `digits count as word characters`() {
-+        // "4" must not clip the "4" out of "40".
-+        assertEquals("Chapter 40", apply("Chapter 40", "4" to "four"))
-+        assertEquals("Chapter four", apply("Chapter 4", "4" to "four"))
-+    }
-+
-+    @Test
-+    fun `replacement text is literal, not a regex group`() {
-+        assertEquals("cost $5", apply("cost X", "X" to "$5"))
-+    }
-+
-+    @Test
-+    fun `parse and format round-trip, keeping empty replacements`() {
-+        val entries = listOf(Entry("Hermione", "Her-my-oh-nee"), Entry("Chapter", ""))
-+        val stored = UserPronunciations.format(entries)
-+        assertEquals("Hermione => Her-my-oh-nee\nChapter =>", stored)
-+        assertEquals(entries, UserPronunciations.parse(stored))
-+    }
-+
-+    @Test
-+    fun `parse accepts a hand-typed arrow with no trailing space`() {
-+        // "Chapter =>" is what the stored form holds for an empty replacement;
-+        // a user may also type it with the space still there.
-+        assertEquals(listOf(Entry("Chapter", "")), UserPronunciations.parse("Chapter =>"))
-+        assertEquals(listOf(Entry("Chapter", "")), UserPronunciations.parse("Chapter => "))
-+    }
-+
-+    @Test
-+    fun `parse skips malformed lines`() {
-+        assertEquals(
-+            listOf(Entry("Word", "word")),
-+            UserPronunciations.parse("garbage\nWord => word\n => nope"),
-+        )
-+    }
-+
-+    @Test
-+    fun `no entries leaves the text alone`() {
-+        assertEquals("anything at all", UserPronunciations.apply("anything at all", emptyList()))
-+    }
-+}
++            val weightText = stringResource(R.string.blend_weight_value, percent)
++            val weightLabel = stringResource(R.string.blend_weight)
++            Row {
++                Text(
++                    text = weightLabel,
++                    style = MaterialTheme.typography.bodyMedium,
++                    modifier = Modifier.weight(1f),
++                )
++                Text(
++                    text = weightText,
++                    style = MaterialTheme.typography.bodyMedium,
++                    color = MaterialTheme.colorScheme.onSurfaceVariant,
++                )
++            }
++            Slider(
++                value = weight,
++                onValueChange = onWeightChange,
++                valueRange = BlendEditorViewModel.MIN_WEIGHT..BlendEditorViewModel.MAX_WEIGHT,
++                colors = marmaladeSliderColors(),
++                modifier = Modifier.semantics {
++      
