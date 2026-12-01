@@ -95,7 +95,9 @@ class UserBlendRegistryTest {
 
     @Test
     fun `a draft resolves for an audition and leaves no trace`() {
-        KokoroDirectVoiceCatalog.setDraftBlend("my_preview", warm)
+        // setDraftBlend takes an ordered list (the engine mixes in order); the
+        // fixtures above are maps, because setUserBlends takes one.
+        KokoroDirectVoiceCatalog.setDraftBlend("my_preview", warm.toList())
 
         assertTrue(KokoroDirectVoiceCatalog.isBlend("my_preview"))
         assertEquals("af_bella", KokoroDirectVoiceCatalog.blendStatsParent("my_preview"))
