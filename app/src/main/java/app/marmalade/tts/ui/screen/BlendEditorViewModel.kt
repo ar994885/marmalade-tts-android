@@ -142,17 +142,19 @@ class BlendEditorViewModel @Inject constructor(
     }
 
     /**
-     * Add a parent row, up to [BlendSpec.MAX_PARENTS]. The new row starts on the
-     * first speaker no other row uses, so two parents are never the same voice
-     * (which the repository would reject).
+     * Add a parent row for [voiceKey], up to [BlendSpec.MAX_PARENTS].
+     *
+     * The voice is always the one the user picked in the chooser. This used to
+     * take the next unused speaker from the top of the list, which silently
+     * filled a blend with the first few voices and made everything past them
+     * unreachable — the row now only exists once a voice has been chosen.
      */
-    fun addParent() {
+    fun addParent(voiceKey: String) {
         val current = _state.value
         if (current.parents.size >= BlendSpec.MAX_PARENTS) return
-        val used = current.parents.map { it.voiceKey }.toSet()
-        val next = speakers.value.firstOrNull { it.id.substringAfter(':') !in used } ?: return
+        if (current.parents.any { it.voiceKey == voiceKey }) return
         _state.value = current.copy(
-            parents = current.parents + BlendParentDraft(next.id.substringAfter(':'), 0.25f),
+            parents = current.parents + BlendParentDraft(voiceKey, 0.25f),
             error = null,
         )
     }
@@ -307,9 +309,18 @@ class BlendEditorViewModel @Inject constructor(
      * catalog isn't seeded yet — Save then reports TooFewParents, which is the
      * honest answer.
      */
-    private fun defaultParents(speakers: List<VoiceMeta>): List<BlendParentDraft> =
-        speakers.take(BlendSpec.MIN_PARENTS)
-            .map { BlendParentDraft(it.id.substringAfter(':'), 0.5f) }
+    private fun defaultParents(speakers: List<VoiceMeta>): List<BlendParentDraft> {
+        // Bella and Nicole, the pair the shipped presets are built from, so a
+        // new blend opens on something recognisable rather than on whichever
+        // two speakers happen to sort first. Falls back to the list order when
+        // either is missing.
+        val byKey = speakers.associateBy { it.id.substringAfter(':') }
+        val preferred = listOf("af_bella", "af_nicole").mapNotNull { byKey[it] }
+        val chosen = (preferred + speakers)
+            .distinctBy { it.id }
+            .take(BlendSpec.MIN_PARENTS)
+        return chosen.map { BlendParentDraft(it.id.substringAfter(':'), 0.5f) }
+    }
 
     companion object {
         const val ARG_EDIT_KEY = "editKey"

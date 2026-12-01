@@ -14,8 +14,9 @@
     <string name="blend_parents_help">Mix two to four Kokoro voices. The heaviest voice decides the blend\'s language and pronunciation.</string>
     <string name="blend_add_parent">Add voice</string>
     <string name="blend_remove_parent">Remove %1$s</string>
-    <string name="blend_change_voice">Tap to change voice</string>
+    <string name="blend_change_voice">Tap or hold to change voice</string>
     <string name="blend_pick_voice">Choose a voice</string>
+    <string name="blend_no_more_voices">Every voice is already in the mix</string>
     <string name="blend_weight">Weight</string>
     <string name="blend_weight_value">%1$d%%</string>
 
