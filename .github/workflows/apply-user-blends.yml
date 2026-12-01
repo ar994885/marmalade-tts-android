@@ -1,80 +1,59 @@
-name: Apply user-blend-voices patch
+name: Apply user-blend-voices patches
 
-# Applies a user-blends patch on top of THIS fork's main, with no upstream
-# restore step.
-#
-# Why this exists as a separate workflow: apply-blend-patch.yml starts with
-#
-#     git checkout upstream/main -- $PATCHED_FILES
-#
-# and $PATCHED_FILES includes KokoroDirectVoiceCatalog.kt. Upstream
-# (maxwhipw/marmalade-tts-android) has no blend presets at all — no `blends`
-# map, no isBlend/blendParts — because the blend work only exists in this fork.
-# Restoring that file from upstream therefore deletes the context a
-# user-blends patch has to match, and `git apply` fails with
-# "patch does not apply" on exactly that one hunk. It also silently reverts
-# MarmaladeTtsApplication.kt and the other six files in that list.
-#
-# So: no upstream step here. main is the base, and the patch is checked
-# against it as-is.
 on:
   workflow_dispatch:
-    inputs:
-      patch:
-        description: 'Patch file, relative to the repo root'
-        required: true
-        default: 'user-blends.patch'
 
 permissions:
   contents: write
 
-env:
-  PATCH: ${{ inputs.patch }}
-
 jobs:
   apply:
     runs-on: ubuntu-latest
+
     steps:
-      - uses: actions/checkout@v4
+      - name: Check out repository
+        uses: actions/checkout@v4
         with:
           fetch-depth: 0
 
-      # A patch that was truncated in transit still parses up to the cut, so
-      # `git apply` reports it as a corrupt patch or a missing context line
-      # far from the real problem. These two cheap checks name it instead.
-      - name: Check the patch file is complete
+      - name: Apply every patch file
         run: |
           set -euo pipefail
-          if [ ! -f "$PATCH" ]; then
-            echo "::error::$PATCH not found at the repo root"
-            exit 1
-          fi
-          headers=$(grep -c '^diff --git ' "$PATCH" || true)
-          echo "$PATCH: $headers file headers, $(wc -l < "$PATCH") lines"
-          if [ "$headers" -ne 16 ]; then
-            echo "::error::$PATCH has $headers file headers, expected 16 — the upload was truncated. Re-upload the whole file (89,494 bytes, 2,102 lines)."
-            exit 1
-          fi
-          if [ -n "$(tail -c 1 "$PATCH")" ]; then
-            echo "::error::$PATCH does not end with a newline — the upload was truncated mid-line."
+
+          mapfile -t patches < <(
+            find . -type f -name '*.patch' -not -path './.git/*' | sort
+          )
+
+          if [ "${#patches[@]}" -eq 0 ]; then
+            echo "::error::No .patch files found in the repository"
             exit 1
           fi
 
-      - name: Check the patch applies
-        run: git apply --check --verbose "$PATCH"
+          echo "Found ${#patches[@]} patch file(s):"
+          printf '  %s\n' "${patches[@]}"
 
-      - name: Apply it
-        run: git apply "$PATCH"
+          for patch in "${patches[@]}"; do
+            echo "Checking $patch"
+            git apply --check --verbose "$patch"
+
+            echo "Applying $patch"
+            git apply "$patch"
+          done
 
       - name: Commit and push
         run: |
           set -euo pipefail
+
           git config user.name "blend patch"
           git config user.email "actions@users.noreply.github.com"
+
           git add -A
+
           if git diff --cached --quiet; then
-            echo "nothing to commit — the patch is already applied"
+            echo "Nothing to commit — the patches are already applied"
             exit 0
           fi
-          git commit -m "Kokoro: user-created blended voices"
+
+          git diff --cached --stat
+          git commit -m "Apply repository patch files"
           git push
