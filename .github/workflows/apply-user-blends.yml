@@ -1,5 +1,20 @@
 name: Apply user-blend-voices patches
 
+# Applies every *.patch file in the repo, then deletes the ones it applied.
+#
+# Idempotent by design, because the first version of this workflow was not:
+# `git apply --check` fails on a patch that is already in the tree, so a second
+# run died on the check step and never reached the "nothing to commit" branch.
+# A patch whose changes are already present reverses cleanly, so that is the
+# test used here to tell "already applied" from "needs applying".
+#
+# Deleting a patch after applying it keeps the folder from turning into a list
+# of files that no longer apply — including the leftovers from earlier runs,
+# which are removed on the next run without being re-applied.
+#
+# Order is alphabetical (`sort`). If you ever need a patch to apply after
+# another one, give them numeric prefixes — 01-…, 02-… — rather than relying on
+# their names.
 on:
   workflow_dispatch:
 
@@ -25,19 +40,31 @@ jobs:
           )
 
           if [ "${#patches[@]}" -eq 0 ]; then
-            echo "::error::No .patch files found in the repository"
-            exit 1
+            # Not an error: a run that applied patches removed them, so an
+            # empty folder is the expected state afterwards.
+            echo "No .patch files found — nothing to do."
+            exit 0
           fi
 
           echo "Found ${#patches[@]} patch file(s):"
           printf '  %s\n' "${patches[@]}"
 
           for patch in "${patches[@]}"; do
+            # Reverses cleanly = already in the tree. Remove it and move on.
+            if git apply --reverse --check "$patch" 2>/dev/null; then
+              echo "Already applied, removing: $patch"
+              git rm -f --quiet "$patch" || rm -f "$patch"
+              continue
+            fi
+
             echo "Checking $patch"
             git apply --check --verbose "$patch"
 
             echo "Applying $patch"
             git apply "$patch"
+
+            # Spent — delete it so the next run has nothing stale to apply.
+            git rm -f --quiet "$patch" || rm -f "$patch"
           done
 
       - name: Commit and push
